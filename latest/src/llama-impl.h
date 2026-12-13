@@ -109,3 +109,13 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t);
 
 // arrays are rendered only until the result is longer than max_len
 std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t max_len = SIZE_MAX);
+
+// expert routing telemetry (opt-in via LLAMA_EXPERT_TELEMETRY=1), see llama-graph.cpp
+void llama_expert_tel_register(int il, struct ggml_tensor * ids, int n_expert);
+void llama_expert_tel_collect();
+void llama_expert_tel_reset();
+int  llama_expert_tel_n();
+const uint64_t * llama_expert_tel_ptr();
+int  llama_expert_tel_n_layers();
+const uint64_t * llama_expert_tel_ptr_layer(int il);
+bool llama_expert_tel_enabled();

@@ -24,6 +24,91 @@
 #include <array>
 #include <cstring>
 #include <numeric>
+#include <cstdint>
+#include <map>
+#include <vector>
+
+#include "ggml-backend.h"
+
+// ---------------------------------------------------------------------------
+// expert routing telemetry (opt-in via LLAMA_EXPERT_TELEMETRY=1)
+// histograms the ids produced by ggml_argsort_top_k in the MoE layers so an
+// external observer can see which experts are hot without touching the graph
+// ---------------------------------------------------------------------------
+static bool                    g_expert_tel_enabled = getenv("LLAMA_EXPERT_TELEMETRY") != nullptr;
+static std::map<int, ggml_tensor *> g_expert_ids;
+static std::vector<uint64_t>   g_expert_hits;
+static std::map<int, std::vector<uint64_t>> g_expert_hits_lay;
+static int                     g_expert_n = 0;
+
+void llama_expert_tel_register(int il, ggml_tensor * ids, int n_expert) {
+    if (!g_expert_tel_enabled || ids == nullptr || n_expert <= 0) {
+        return;
+    }
+    g_expert_n = n_expert;
+    if ((int) g_expert_hits.size() < n_expert) {
+        g_expert_hits.resize(n_expert, 0);
+    }
+    g_expert_ids[il] = ids;
+    if ((int) g_expert_hits_lay[il].size() < n_expert) {
+        g_expert_hits_lay[il].resize(n_expert, 0);
+    }
+}
+
+void llama_expert_tel_collect() {
+    if (!g_expert_tel_enabled || g_expert_ids.empty()) {
+        return;
+    }
+    std::vector<int32_t> buf;
+    for (auto & kv : g_expert_ids) {
+        ggml_tensor * t = kv.second;
+        if (t == nullptr || t->type != GGML_TYPE_I32) {
+            continue;
+        }
+        const int64_t n = ggml_nelements(t);
+        if (n <= 0) {
+            continue;
+        }
+        buf.resize((size_t) n);
+        ggml_backend_tensor_get(t, buf.data(), 0, (size_t) n * sizeof(int32_t));
+        for (int64_t i = 0; i < n; i++) {
+            const int32_t v = buf[(size_t) i];
+            if (v >= 0 && v < g_expert_n) {
+                g_expert_hits[(size_t) v]++;
+                g_expert_hits_lay[kv.first][(size_t) v]++;
+            }
+        }
+    }
+}
+
+void llama_expert_tel_reset() {
+    std::fill(g_expert_hits.begin(), g_expert_hits.end(), 0);
+    for (auto & kv : g_expert_hits_lay) {
+        std::fill(kv.second.begin(), kv.second.end(), 0);
+    }
+}
+
+int llama_expert_tel_n_layers() {
+    return (int) g_expert_hits_lay.size();
+}
+
+const uint64_t * llama_expert_tel_ptr_layer(int il) {
+    auto it = g_expert_hits_lay.find(il);
+    return it == g_expert_hits_lay.end() ? nullptr : it->second.data();
+}
+
+int llama_expert_tel_n() {
+    return g_expert_n;
+}
+
+const uint64_t * llama_expert_tel_ptr() {
+    return g_expert_hits.data();
+}
+
+bool llama_expert_tel_enabled() {
+    return g_expert_tel_enabled;
+}
+
 #include <random>
 #include <sstream>
 #include <thread>
@@ -2510,6 +2595,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selected_experts->src[0], "ffn_moe_argsort", il);
     }
     cb(selected_experts, "ffn_moe_topk", il);
+    llama_expert_tel_register(il, selected_experts, (int) hparams.n_expert);
 
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
         // TODO: Use scalar div instead when/if implemented

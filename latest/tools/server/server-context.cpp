@@ -30,6 +30,7 @@
 #include <deque>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <filesystem>
 #include <random>
 #include <utility>
@@ -5887,7 +5888,192 @@ static json parse_tts_body(const server_http_req & req) {
     return body;
 }
 
+// ---------------------------------------------------------------------------
+// NVML hardware snapshot for the runtime console's /hardware endpoint.
+// dlopen'd so the server keeps working on machines without NVIDIA drivers.
+// ---------------------------------------------------------------------------
+// Loader indirection: dlopen on POSIX, LoadLibraryA on Windows.
+#if defined(_WIN32)
+#include <windows.h>
+#define NVML_LIB  "nvml64.dll"
+#define NVML_LIB2 "nvidia-ml.dll"
+namespace nvml_dll {
+inline void * open(const char * name) { return (void *) LoadLibraryA(name); }
+inline void * sym(void * h, const char * n) { return (void *) GetProcAddress((HMODULE) h, n); }
+inline void close(void * h) { if (h) { FreeLibrary((HMODULE) h); } }
+}
+#else
+#include <dlfcn.h>
+#define NVML_LIB  "libnvidia-ml.so.1"
+#define NVML_LIB2 "libnvidia-ml.so"
+namespace nvml_dll {
+inline void * open(const char * name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
+inline void * sym(void * h, const char * n) { return dlsym(h, n); }
+inline void close(void * h) { if (h) { dlclose(h); } }
+}
+#endif
+
+namespace {
+
+struct nvml_memory { unsigned long long total, free, used; };
+struct nvml_utilization { unsigned int gpu, memory; };
+
+struct nvml_api {
+    void * handle = nullptr;
+    int  (*init)(void) = nullptr;
+    int  (*shutdown)(void) = nullptr;
+    int  (*count)(unsigned int *) = nullptr;
+    int  (*by_index)(unsigned int, void **) = nullptr;
+    int  (*name)(void *, char *, unsigned int) = nullptr;
+    int  (*util)(void *, nvml_utilization *) = nullptr;
+    int  (*mem)(void *, nvml_memory *) = nullptr;
+    int  (*power)(void *, unsigned int *) = nullptr;
+    int  (*temp)(void *, int, unsigned int *) = nullptr;
+    int  (*clock)(void *, int, unsigned int *) = nullptr;
+    int  (*plimit)(void *, unsigned int *) = nullptr;
+    int  (*ecc)(void *, unsigned int, unsigned int, unsigned long long *) = nullptr;
+    int  (*driver)(char *, unsigned int) = nullptr;
+    bool ok = false;
+};
+
+nvml_api & nvml() {
+    static nvml_api api = [] {
+        nvml_api x;
+        x.handle = nvml_dll::open(NVML_LIB);
+        if (!x.handle) {
+            x.handle = nvml_dll::open(NVML_LIB2);
+        }
+        if (x.handle) {
+            x.init     = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlInit_v2");
+            x.shutdown = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlShutdown");
+            x.count    = (int  (*)(unsigned int *)) nvml_dll::sym(x.handle, "nvmlDeviceGetCount_v2");
+            x.by_index = (int  (*)(unsigned int, void **)) nvml_dll::sym(x.handle, "nvmlDeviceGetHandleByIndex_v2");
+            x.name     = (int  (*)(void *, char *, unsigned int)) nvml_dll::sym(x.handle, "nvmlDeviceGetName");
+            x.util     = (int  (*)(void *, nvml_utilization *)) nvml_dll::sym(x.handle, "nvmlDeviceGetUtilizationRates");
+            x.mem      = (int  (*)(void *, nvml_memory *)) nvml_dll::sym(x.handle, "nvmlDeviceGetMemoryInfo");
+            x.power    = (int  (*)(void *, unsigned int *)) nvml_dll::sym(x.handle, "nvmlDeviceGetPowerUsage");
+            x.temp     = (int  (*)(void *, int, unsigned int *)) nvml_dll::sym(x.handle, "nvmlDeviceGetTemperature");
+            x.clock    = (int  (*)(void *, int, unsigned int *)) nvml_dll::sym(x.handle, "nvmlDeviceGetClockInfo");
+            x.plimit   = (int  (*)(void *, unsigned int *)) nvml_dll::sym(x.handle, "nvmlDeviceGetEnforcedPowerLimit");
+        x.ecc      = (int  (*)(void *, unsigned int, unsigned int, unsigned long long *)) nvml_dll::sym(x.handle, "nvmlDeviceGetTotalEccErrors");
+        x.driver   = (int (*)(char *, unsigned int)) nvml_dll::sym(x.handle, "nvmlSystemGetDriverVersion");
+            x.ok = x.init && x.count && x.by_index && x.name && x.util && x.mem;
+        }
+        return x;
+    }();
+    return api;
+}
+
+std::mutex & nvml_mu() {
+    static std::mutex m;
+    return m;
+}
+
+json nvml_snapshot() {
+    json out = json::object();
+    nvml_api & api = nvml();
+    out["enabled"] = api.ok;
+    if (!api.ok) {
+        return out;
+    }
+    std::lock_guard<std::mutex> lock(nvml_mu());
+    if (api.driver) {
+        char drv[64];
+        drv[0] = 0;
+        if (api.driver(drv, sizeof(drv)) == 0) {
+            out["driver"] = drv;
+        }
+    }
+    if (api.init() != 0) {
+        out["enabled"] = false;
+        out["error"]   = "nvmlInit failed";
+        return out;
+    }
+    unsigned int n = 0;
+    if (api.count(&n) != 0) {
+        out["enabled"] = false;
+        return out;
+    }
+    json gpus = json::array();
+    for (unsigned int i = 0; i < n; i++) {
+        void * dev = nullptr;
+        if (api.by_index(i, &dev) != 0 || !dev) {
+            continue;
+        }
+        json g = json::object();
+        char name[96];
+        name[0] = 0;
+        if (api.name(dev, name, sizeof(name)) == 0) {
+            g["name"] = name;
+        }
+        nvml_utilization u = {};
+        if (api.util(dev, &u) == 0) {
+            g["util_gpu"] = u.gpu;
+            g["util_mem"] = u.memory;
+        }
+        nvml_memory m = {};
+        if (api.mem(dev, &m) == 0) {
+            g["mem_total_mib"] = m.total / (1024 * 1024);
+            g["mem_used_mib"]  = m.used / (1024 * 1024);
+        }
+        unsigned int v = 0;
+        if (api.power(dev, &v) == 0) {
+            g["power_mw"] = v;
+        }
+        if (api.temp(dev, 0, &v) == 0) {
+            g["temp_c"] = v; // 0 = NVML_TEMPERATURE_GPU
+        }
+        if (api.clock(dev, 1, &v) == 0) {
+            g["clock_sm_mhz"] = v; // 1 = NVML_CLOCK_SM
+        }
+        if (api.plimit && api.plimit(dev, &v) == 0) {
+            g["power_limit_mw"] = v;
+        }
+        if (api.ecc) {
+            // rc distinguishes "no counters" from "GPU has no ECC at all"
+            // (GeForce returns NVML_ERROR_FUNCTION_NOT_SUPPORTED).
+            unsigned long long s = 0, d = 0;
+            const int rc_s = api.ecc(dev, 0, 1, &s); // correctable, aggregate
+            const int rc_d = api.ecc(dev, 1, 1, &d); // uncorrectable, aggregate
+            g["ecc_supported"] = (rc_s == 0 || rc_d == 0);
+            if (rc_s == 0) {
+                g["ecc_correctable"] = s;
+            }
+            if (rc_d == 0) {
+                g["ecc_uncorrectable"] = d;
+            }
+        }
+        gpus.push_back(g);
+    }
+    out["gpus"] = gpus;
+    return out;
+}
+
+} // namespace
+
+static std::mutex                            g_ring_mu;
+static std::deque<std::pair<int64_t, int>>   g_ring_ts;
+static std::deque<std::string>               g_ring_txt;
+static ggml_log_callback                     g_prev_log_cb = nullptr;
+static void                                 * g_prev_log_ud = nullptr;
+
+static void server_log_ring_cb(ggml_log_level level, const char * text, void *) {
+    if (g_prev_log_cb) {
+        g_prev_log_cb(level, text, g_prev_log_ud);
+    }
+    std::lock_guard<std::mutex> lock(g_ring_mu);
+    g_ring_ts.push_back({ggml_time_ms(), (int) level});
+    g_ring_txt.push_back(text);
+    while (g_ring_ts.size() > 512) {
+        g_ring_ts.pop_front();
+        g_ring_txt.pop_front();
+    }
+}
+
 void server_routes::init_routes() {
+    llama_log_get(&g_prev_log_cb, &g_prev_log_ud);
+    llama_log_set(server_log_ring_cb, nullptr);
+
     // IMPORTANT: all lambda functions must start with create_response()
     // this is to ensure that the server_res_generator can handle sleeping case correctly
 
@@ -6050,6 +6236,61 @@ void server_routes::init_routes() {
         } else {
             res->ok(get_res_props(*meta, params, false));
         }
+        return res;
+    };
+
+    this->get_hardware = [this](const server_http_req &) {
+        auto res = create_response(true);
+        json out = nvml_snapshot();
+        res->ok(out);
+        return res;
+    };
+
+    this->get_logs = [this](const server_http_req &) {
+        auto res = create_response(true);
+        std::deque<std::pair<int64_t, int>> ts;
+        std::deque<std::string> txt;
+        {
+            std::lock_guard<std::mutex> lock(g_ring_mu);
+            ts = g_ring_ts;
+            txt = g_ring_txt;
+        }
+        json lines = json::array();
+        for (size_t i = 0; i < ts.size(); i++) {
+            lines.push_back({{"ts", ts[i].first}, {"level", ts[i].second}, {"text", txt[i]}});
+        }
+        res->ok(json{{"lines", lines}});
+        return res;
+    };
+
+    this->get_experts = [this](const server_http_req &) {
+        auto res = create_response(true);
+        json out = json::object();
+        out["enabled"] = llama_expert_telemetry_enabled();
+        const int n = llama_expert_telemetry_n_experts();
+        out["n_expert"] = n;
+        std::vector<uint64_t> hits(n > 0 ? (size_t) n : 0, 0);
+        if (!hits.empty()) {
+            llama_expert_telemetry_hits(hits.data(), n);
+        }
+        out["hits"] = hits;
+        const int nl = llama_expert_telemetry_n_layers();
+        out["n_layers"] = nl;
+        json layers = json::array();
+        for (int il = 0; il < nl; il++) {
+            const uint64_t * p = llama_expert_telemetry_hits_layer(il);
+            if (p == nullptr) {
+                layers.push_back(nullptr);
+                continue;
+            }
+            json row = json::array();
+            for (int e = 0; e < n; e++) {
+                row.push_back(p[e]);
+            }
+            layers.push_back(row);
+        }
+        out["hits_layer"] = layers;
+        res->ok(out);
         return res;
     };
 

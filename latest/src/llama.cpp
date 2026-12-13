@@ -612,3 +612,42 @@ const char * llama_print_system_info(void) {
     return s.c_str();
 }
 
+
+// ---------------------------------------------------------------------------
+// expert routing telemetry (see llama-graph.cpp; opt-in LLAMA_EXPERT_TELEMETRY=1)
+// ---------------------------------------------------------------------------
+bool llama_expert_telemetry_enabled(void) {
+    return llama_expert_tel_enabled();
+}
+
+int llama_expert_telemetry_n_experts(void) {
+    return llama_expert_tel_n();
+}
+
+void llama_expert_telemetry_hits(uint64_t * out, int max) {
+    const uint64_t * src = llama_expert_tel_ptr();
+    const int n = llama_expert_tel_n();
+    if (out == nullptr || src == nullptr || max <= 0) {
+        return;
+    }
+    const int copy = max < n ? max : n;
+    for (int i = 0; i < copy; i++) {
+        out[i] = src[i];
+    }
+    for (int i = copy; i < max; i++) {
+        out[i] = 0;
+    }
+}
+
+int llama_expert_telemetry_n_layers(void) {
+    return llama_expert_tel_n_layers();
+}
+
+const uint64_t * llama_expert_telemetry_hits_layer(int il) {
+    return llama_expert_tel_ptr_layer(il);
+}
+
+void llama_expert_telemetry_reset(void) {
+    llama_expert_tel_reset();
+}
+

@@ -25,5 +25,9 @@ Run the server with `LLAMA_EXPERT_TELEMETRY=1` for `/experts` to report hits;
 actual cards (e.g. `-DCMAKE_CUDA_ARCHITECTURES="89;120"` for 5090 + 4070 Ti
 Super, `61` for Tesla P40).
 
-The patch is verified applied and running on `2477ee0b6` with CUDA 12.0 /
-sm_61 and on the Windows NVML symbol names (untested on a Windows host).
+The same change is **already merged into this repo's vendored engine**
+(`latest/`, the AlphaLlama llama.cpp fork) — the patch file above exists only
+for people running plain upstream llama.cpp at `2477ee0b6`. Both trees were
+built and smoke-tested (completion + `/experts` + `/hardware` + `/logs` +
+console page) with CUDA 12.0 / sm_61; the Windows NVML symbol names are
+verified by symbol name only (untested on a Windows host).

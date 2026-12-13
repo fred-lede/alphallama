@@ -565,6 +565,15 @@ extern "C" {
     // Frees all allocated memory
     LLAMA_API void llama_free(struct llama_context * ctx);
 
+    // expert routing telemetry (opt-in: start the server with LLAMA_EXPERT_TELEMETRY=1).
+    // hits[] counts how often each expert id was selected, accumulated over decodes.
+    LLAMA_API bool llama_expert_telemetry_enabled(void);
+    LLAMA_API int  llama_expert_telemetry_n_experts(void);
+    LLAMA_API void llama_expert_telemetry_hits(uint64_t * out, int max);
+    LLAMA_API void llama_expert_telemetry_reset(void);
+    LLAMA_API int  llama_expert_telemetry_n_layers(void);
+    LLAMA_API const uint64_t * llama_expert_telemetry_hits_layer(int il);
+
     LLAMA_API int64_t llama_time_us(void);
 
     LLAMA_API size_t llama_max_devices(void);

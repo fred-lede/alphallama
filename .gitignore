@@ -148,3 +148,6 @@ poetry.toml
 /.windsurf/
 # emscripten
 a.out.*
+
+# vendored engine build artifacts
+latest/build/
