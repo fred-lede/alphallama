@@ -7,7 +7,8 @@ Subject: [PATCH] server: runtime-console telemetry endpoints (/experts,
 - expert routing hits per MoE layer, gated by LLAMA_EXPERT_TELEMETRY=1:
   register ids tensor at ffn_moe_topk cb, histogram after graph_compute,
   public llama_expert_telemetry_* API, served at GET /experts
-- /hardware: NVML snapshot dlopen/LoadLibrary'd (nvml64.dll on Windows),
+- /hardware: NVML snapshot dlopen/LoadLibrary'd (nvml64.dll / nvidia-ml.dll /
+  nvml.dll fallback chain on Windows; libnvidia-ml.so.1 / libnvidia-ml.so on POSIX),
   per-GPU util/mem/power/temp/clock/plimit + driver version + ecc_supported
   (rc-based, so GeForce reports unsupported instead of fake zeros)
 - /logs: server log ring captured via llama_log_set wrapper, 512 lines
@@ -251,7 +252,7 @@ index a9040260c..32c52dd58 100644
  #include <filesystem>
  #include <random>
  #include <utility>
-@@ -5722,7 +5723,192 @@ static json parse_tts_body(const server_http_req & req) {
+@@ -5722,7 +5723,198 @@ static json parse_tts_body(const server_http_req & req) {
      return body;
  }
  
@@ -264,6 +265,7 @@ index a9040260c..32c52dd58 100644
 +#include <windows.h>
 +#define NVML_LIB  "nvml64.dll"
 +#define NVML_LIB2 "nvidia-ml.dll"
++#define NVML_LIB3 "nvml.dll"
 +namespace nvml_dll {
 +inline void * open(const char * name) { return (void *) LoadLibraryA(name); }
 +inline void * sym(void * h, const char * n) { return (void *) GetProcAddress((HMODULE) h, n); }
@@ -309,6 +311,11 @@ index a9040260c..32c52dd58 100644
 +        x.handle = nvml_dll::open(NVML_LIB);
 +        if (!x.handle) {
 +            x.handle = nvml_dll::open(NVML_LIB2);
++        }
++        if (!x.handle) {
++#if defined(NVML_LIB3)
++            x.handle = nvml_dll::open(NVML_LIB3);
++#endif
 +        }
 +        if (x.handle) {
 +            x.init     = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlInit_v2");
@@ -444,7 +451,7 @@ index a9040260c..32c52dd58 100644
      // IMPORTANT: all lambda functions must start with create_response()
      // this is to ensure that the server_res_generator can handle sleeping case correctly
  
-@@ -5888,6 +6074,61 @@ void server_routes::init_routes() {
+@@ -5888,6 +6080,61 @@ void server_routes::init_routes() {
          return res;
      };
  
