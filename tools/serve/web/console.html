@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlphaLlama Console</title>
+<style>
+  @font-face { font-family: "Geist"; font-weight: 100 900; font-display: swap; src: url(fonts/geist-latin-wght.woff2) format("woff2"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 100 900; font-display: swap; src: url(fonts/geist-mono-latin-wght.woff2) format("woff2"); }
+  :root {
+    --bg: #090B0D; --surface: #0C0F12; --raised: #1E252B; --line: #1A2026; --line-soft: #14191E;
+    --fg: #E9ECEE; --fg-2: #A7B0B8; --fg-3: #7E8993;
+    --accent: #FF7A3D; --ember: #F2662B; --ember-hot: #FFB547;
+    --ok: #A3B84B; --warn: #E9C341; --err: #D93A5B;
+    --font-sans: "Geist", "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--fg); font: 400 14px/1.5 var(--font-sans); display: flex; flex-direction: column; }
+  a { color: var(--accent); }
+  td, th, .v, .num, .k, .sub, .leg b, .hexkey, .tail, .logs, pre.txt { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .top { display: flex; align-items: center; gap: 20px; padding: 0 28px; height: 60px; flex: 0 0 auto; border-bottom: 1px solid var(--line); }
+  .top .logo { font: 700 22px/1 var(--font-sans); letter-spacing: -.035em; }
+  .top .logo b { color: var(--accent); }
+  .top .sub { color: var(--fg-3); font: 400 13px/1 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+  .grow { flex: 1; }
+  .top input { background: var(--surface); border: 1px solid var(--line); color: var(--fg); font: 500 13px/1 var(--font-sans); height: 32px; padding: 0 10px; border-radius: 6px; }
+  .top button { background: var(--surface); border: 1px solid var(--line); color: var(--fg-2); font: 500 13px/1 var(--font-sans); height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; }
+  .top button.on { color: var(--accent); border-color: var(--accent); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--raised); flex: 0 0 auto; }
+  .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+  .warn { color: var(--warn); padding: 4px 28px; display: none; flex: 0 0 auto; font-size: 13px; }
+  .warn.on { display: block; }
+
+  main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .hero { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(380px, 470px); column-gap: 72px; padding: 34px 28px 30px; border-bottom: 1px solid var(--line); }
+  .hero .col { min-width: 0; display: flex; flex-direction: column; }
+  .k { font: 500 12px/1 var(--font-mono); color: var(--fg-2); text-transform: uppercase; letter-spacing: .1em; white-space: nowrap; }
+  .k small { color: var(--fg-3); text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 10px; }
+  .v { font-size: 44px; line-height: .9; letter-spacing: -.04em; font-weight: 500; margin-top: 16px; white-space: nowrap; }
+  .v.big { font-size: 112px; line-height: .86; letter-spacing: -.055em; margin-top: 20px; }
+  .v small { font: 400 14px/1 var(--font-mono); color: var(--fg-3); letter-spacing: 0; margin-left: 10px; }
+  .col .sub, .sub { margin-top: 14px; font: 400 12px/1.4 var(--font-mono); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ch { position: relative; height: 52px; margin-top: 18px; }
+  .ch.big { height: auto; min-height: 120px; margin-top: 26px; }
+  .leg { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 12px; margin-top: 16px; }
+  .leg div { display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: var(--fg-2); }
+  .leg b { color: var(--fg); font: 500 17px/1 var(--font-mono); }
+  .mapnote { color: var(--fg-3); font-size: 11px; margin-top: 14px; line-height: 1.6; }
+  .expctl { display: flex; gap: 8px; margin-top: 10px; }
+  .expctl button, .expctl select { font: 500 12px/1 var(--font-mono); background: var(--surface); color: var(--fg-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  .expctl button.on { color: var(--accent); border-color: var(--accent); }
+
+  .panel { flex: none; height: 360px; display: flex; flex-direction: column; }
+  .tabs { display: flex; align-items: center; gap: 12px; padding: 0 28px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+  .tab { position: relative; padding: 13px 14px 12px; color: var(--fg-2); cursor: pointer; font: 500 14px/1 var(--font-sans); white-space: nowrap; }
+  .tab:first-child { margin-left: -14px; }
+  .tab::after { content: ""; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 2px; background: var(--accent); transform: scaleX(0); transition: transform .2s; }
+  .tab.on { color: var(--fg); }
+  .tab.on::after { transform: scaleX(1); }
+  .tab .n { color: var(--fg-3); margin-left: 6px; font: 400 12px/1 var(--font-mono); }
+  .body { flex: 1; min-height: 0; overflow: auto; }
+  .pane { padding: 18px 28px 26px; }
+  .pane[hidden] { display: none; }
+
+  .cols { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr; gap: 32px; align-items: start; }
+  @media (max-width: 1200px) { .cols { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } .hero { grid-template-columns: minmax(0, 1fr); row-gap: 36px; } .v.big { font-size: 80px; } }
+  #exp-map { display: block; width: 100%; height: 160px; margin-top: 16px; }
+  .hexkey { margin-top: 12px; font-size: 11px; line-height: 1.3; color: var(--fg-3); }
+  h3 { margin: 0 0 10px; font: 500 12px/1 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--fg-3); }
+  h3 .n { color: var(--fg-3); margin-left: 6px; font-weight: 400; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { color: var(--fg-3); text-align: left; font-weight: 400; font-size: 12px; padding: 0 8px 5px 0; }
+  td { padding: 9px 12px 9px 0; border-top: 1px solid var(--line-soft); white-space: nowrap; }
+  td.num, th.num { text-align: right; padding-right: 0; }
+  .st { display: inline-flex; align-items: center; gap: 6px; }
+  .st i { width: 7px; height: 7px; border-radius: 50%; background: var(--raised); }
+  .st.gen i { background: var(--ember-hot); }
+  dl.dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 16px; font-size: 14px; }
+  dl.dl dt { color: var(--fg-2); padding: 6px 0; }
+  dl.dl dd { margin: 0; text-align: right; padding: 6px 0; }
+  .bar { height: 4px; background: #12161A; border-radius: 2px; overflow: hidden; margin: 8px 0 10px; }
+  .bar i { display: block; height: 100%; background: var(--fg-2); }
+  .stack { display: flex; align-items: flex-end; gap: 4px; height: 90px; }
+  .stack .b { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; min-width: 4px; max-width: 26px; }
+  .stack .b i { display: block; width: 100%; }
+  .stack .b .g { background: var(--ember); } .stack .b .p { background: #56616C; }
+  .hint { color: var(--fg-3); font-size: 11px; margin-top: 8px; }
+  .empty { color: var(--fg-3); padding: 8px 0; }
+  .cardgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+  .card { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 14px; }
+  .card .big { font: 500 26px/1 var(--font-mono); }
+  .card .big small { font-size: 12px; color: var(--fg-3); font-weight: 400; margin-left: 4px; }
+  .logs { font-size: 12px; color: var(--fg-2); }
+  .logs .row { display: flex; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line-soft); }
+  .logs .t { color: var(--fg-3); flex: 0 0 70px; }
+  .logs .s { color: var(--ember-hot); flex: 0 0 60px; }
+  .logs .w .s, .logs .w .m { color: var(--warn); }
+  pre.txt { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; font-size: 11px; max-height: 300px; }
+
+  .tail { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 28px; border-top: 1px solid var(--line-soft); color: var(--fg-3); font-size: 12px; }
+  .tail .tick { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
+  .tail .tot { margin-left: auto; white-space: nowrap; color: var(--fg-3); }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="dot" id="dot"></span>
+  <span class="logo">ALPHA<b>LLAMA</b></span>
+  <span class="sub" id="model-sub">not connected</span>
+  <span class="grow"></span>
+  <input type="text" id="base" placeholder="http://127.0.0.1:8080" size="22">
+  <input type="password" id="key" placeholder="api key" size="10">
+  <button id="btn-poll" class="on">live</button>
+  <button id="btn-reload">reload</button>
+</header>
+<div class="warn" id="warn"></div>
+
+<main>
+  <section class="hero">
+    <div class="col">
+      <div class="k">Decode <small>last request</small></div>
+      <div class="v big"><span id="dec">–</span><small>tok/s</small></div>
+      <div class="sub" id="dec-sub">– slot · –</div>
+      <canvas class="ch big" id="dec-chart"></canvas>
+    </div>
+    <div class="col">
+      <div class="k">Prefill <small>last request</small></div>
+      <div class="v mid"><span id="pre">–</span><small>tok/s</small></div>
+      <div class="sub" id="pre-sub">last prompt – tok · – cached</div>
+      <canvas class="ch" id="pre-chart"></canvas>
+    </div>
+    <div class="col">
+      <div class="k">Experts</div>
+      <div class="expctl">
+        <button id="exp-heat" class="on" title="hits per second">Heat</button>
+        <button id="exp-share" title="share of cumulative hits">Share</button>
+        <select id="exp-group">
+          <option value="all">all layers</option>
+          <option value="0-5">prelude 0-5</option>
+          <option value="6-17">loop pass 1 (6-17)</option>
+          <option value="18-29">loop pass 2 (18-29)</option>
+          <option value="30-41">loop pass 3 (30-41)</option>
+          <option value="42-47">coda 42-47</option>
+        </select>
+      </div>
+      <div class="leg">
+        <div>Experts<b id="exp-n">–</b></div>
+        <div>Hits/s<b id="exp-hps">–</b></div>
+        <div>Hottest<b id="exp-top">–</b></div>
+      </div>
+      <canvas id="exp-map"></canvas>
+      <div class="hexkey" id="exp-key">telemetry off — start the server with LLAMA_EXPERT_TELEMETRY=1</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <nav class="tabs">
+      <div class="tab on" data-p="req">Requests <span class="n" id="tab-req">0</span></div>
+      <div class="tab" data-p="slots">Slots <span class="n" id="tab-slots">0</span></div>
+      <div class="tab" data-p="hw">Hardware</div>
+      <div class="tab" data-p="logs">Logs <span class="n" id="tab-logs">0</span></div>
+    </nav>
+    <div class="body">
+      <section class="pane" id="p-req">
+        <div class="cols">
+          <div>
+            <h3>Queue</h3>
+            <div class="empty" id="queue-note">no queue endpoint — llama.cpp schedules slots directly</div>
+            <h3 style="margin-top:18px">Recent requests</h3>
+            <div id="req-table"><div class="empty">no requests yet</div></div>
+          </div>
+          <div>
+            <h3>Tokens per request <span class="n" id="bars-n">last 12</span></h3>
+            <div class="stack" id="bars"></div>
+            <div class="hint"><span style="color:#6b7684">■</span> prompt read&nbsp;&nbsp;<span style="color:var(--acc)">■</span> generated</div>
+          </div>
+          <div>
+            <h3>Last request</h3>
+            <dl class="dl" id="last-dl"></dl>
+            <h3 style="margin-top:18px">Best since the server started</h3>
+            <dl class="dl" id="best-dl"></dl>
+          </div>
+          <div>
+            <h3>Prefix cache</h3>
+            <dl class="dl" id="conv-dl"></dl>
+            <h3 style="margin-top:18px">Totals</h3>
+            <dl class="dl" id="totals-dl"></dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane" id="p-slots" hidden>
+        <div class="cardgrid" id="slot-cards"></div>
+      </section>
+
+      <section class="pane" id="p-hw" hidden>
+        <div id="hw-gpus"></div>
+        <div class="card" style="max-width:640px">
+          <h3>Server facts</h3>
+          <dl class="dl" id="hw-dl"></dl>
+        </div>
+      </section>
+
+      <section class="pane logs" id="p-logs" hidden>
+        <h3>server</h3>
+        <div id="log-srv"></div>
+        <h3 style="margin-top:10px">client</h3>
+        <div id="log-rows"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<footer class="tail">
+  <span class="tick" id="tick">console idle</span>
+  <span class="tot" id="tick-tot">–</span>
+</footer>
+
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const POLL_MS = 2000, SPARK_N = 90, BARS_N = 12, RECENT_N = 8;
+
+  function loadRecent() {
+    try { const r = JSON.parse(localStorage.getItem("console.recent") || "[]"); return Array.isArray(r) ? r : []; } catch (e) { return []; }
+  }
+  const state = {
+    base: localStorage.getItem("console.base") || "",
+    key: localStorage.getItem("console.key") || "",
+    live: true, err: null, metricsOk: false,
+    props: null, slots: [], metrics: null,
+    startedAt: null,
+    slotsPrev: new Map(),
+    decHist: [], preHist: [],
+    lastReq: null, best: { dec: 0, pre: 0 },
+    recent: loadRecent(), reqSeq: 0, busySeen: new Map(), reqCount: parseInt(localStorage.getItem("console.reqCount") || "0", 10) || 0,
+    totals: { req: 0, written: 0, prompt: 0, reused: 0, readSec: 0, genSec: 0 },
+    logs: [], warnOnly: false, expMode: "heat", expGroup: "all",
+  };
+
+  function apiUrl(path) {
+    const dir = location.pathname.replace(/\/[^/]*$/, "");
+    const b = state.base.replace(/\/+$/, "");
+    return (b ? b : location.origin + dir) + path;
+  }
+  async function get(path) {
+    const h = { };
+    if (state.key) h["Authorization"] = "Bearer " + state.key;
+    const r = await fetch(apiUrl(path), { headers: h });
+    if (!r.ok) throw new Error(path + " -> " + r.status);
+    return r.text();
+  }
+  async function getWithHeaders(path) {
+    const h = { };
+    if (state.key) h["Authorization"] = "Bearer " + state.key;
+    const r = await fetch(apiUrl(path), { headers: h });
+    if (!r.ok) throw new Error(path + " -> " + r.status);
+    return { text: await r.text(), started: r.headers.get("Process-Start-Time-Unix") };
+  }
+  function parseMetrics(text) {
+    const counters = {}, gauges = {};
+    for (const line of text.split("\n")) {
+      if (!line || line[0] === "#") continue;
+      const m = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+(-?[\d.eE+]+)$/);
+      if (!m) continue;
+      const val = parseFloat(m[3]);
+      if (/_total$/.test(m[1]) || !m[2]) counters[m[1]] = val; else gauges[m[1]] = val;
+    }
+    return { counters, gauges };
+  }
+  const fmt = (x, d = 1) => (x === null || x === undefined || !isFinite(x)) ? "–" : x.toFixed(d);
+  const fmtInt = x => (x === null || x === undefined || !isFinite(x)) ? "–" : Math.round(x).toLocaleString("en-US");
+  const secs = s => { s = Math.max(0, s | 0); const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0; return h ? h + "h " + m + "m" : m ? m + "m " + (s % 60) + "s" : (s % 60) + "s"; };
+  const clock = ts => { const d = new Date(ts); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + ":" + String(d.getSeconds()).padStart(2, "0"); };
+
+  function log(src, msg, warn) {
+    state.logs.push({ t: Date.now(), src, msg, warn: !!warn });
+    if (state.logs.length > 400) state.logs.shift();
+    $("tab-logs").textContent = state.logs.length;
+    $("tick").textContent = clock(Date.now()) + "  " + src + "  " + msg;
+  }
+
+  // ---------- request tracking (client-side, from /slots transitions) ----------
+  function trackSlots(now) {
+    for (const s of state.slots) {
+      const nt = (s.next_token && s.next_token[0]) || {};
+      const nd = nt.n_decoded || 0;
+      if (s.is_processing && !state.busySeen.has(s.id)) {
+        state.busySeen.set(s.id, { ts: now, prompt: s.n_prompt_tokens || 0, cache: s.n_prompt_tokens_cache || 0, nd: 0, readTs: nd === 0 ? now : null });
+        log("server", "slot " + s.id + " start prompt " + fmtInt(s.n_prompt_tokens) + " tok");
+      } else if (s.is_processing && state.busySeen.has(s.id)) {
+        const b = state.busySeen.get(s.id);
+        b.nd = nd;
+        if (b.readTs !== null && nd > 0) { b.readDur = (now - b.readTs) / 1000; b.readTs = null; }
+      } else if (!s.is_processing && state.busySeen.has(s.id)) {
+        const b = state.busySeen.get(s.id); state.busySeen.delete(s.id);
+        const dur = (now - b.ts) / 1000;
+        const out = b.nd;
+        const rate = dur > 0 ? out / dur : 0;
+        const readDur = b.readDur && b.readDur > 0 ? b.readDur : dur;
+        const preRate = readDur > 0 ? (b.prompt / readDur) : 0;
+        state.recent.unshift({ id: "r_" + String(++state.reqSeq).padStart(4, "0"), t: now, out, rate, dur, prompt: b.prompt, cache: b.cache, preRate });
+        state.reqCount++;
+        if (state.recent.length > 40) state.recent.pop();
+        try {
+          localStorage.setItem("console.recent", JSON.stringify(state.recent.slice(0, 12)));
+          localStorage.setItem("console.reqCount", String(state.reqCount));
+        } catch (e) { /* storage unavailable */ }
+        state.lastReq = { prompt: b.prompt, cache: b.cache, dec: rate, pre: preRate };
+        state.totals.req++; state.totals.written += out; state.totals.prompt += b.prompt; state.totals.reused += b.cache;
+        state.totals.genSec += dur; state.totals.readSec += readDur;
+        state.preHist.push(preRate); if (state.preHist.length > SPARK_N) state.preHist.shift();
+        log("server", "slot " + s.id + " done out " + out + " tok in " + dur.toFixed(1) + " s (" + rate.toFixed(1) + " tok/s)");
+      }
+    }
+  }
+
+  function slotRate(s) {
+    const nt = (s.next_token && s.next_token[0]) || {};
+    const prev = state.slotsPrev.get(s.id);
+    const now = performance.now();
+    if (prev && nt.n_decoded !== undefined && now > prev.ts) {
+      const r = (nt.n_decoded - prev.n) / ((now - prev.ts) / 1000);
+      if (isFinite(r) && r >= 0) return r;
+    }
+    return null;
+  }
+  function rememberSlots() {
+    const now = performance.now();
+    for (const s of state.slots) {
+      const nt = (s.next_token && s.next_token[0]) || {};
+      if (nt.n_decoded !== undefined) state.slotsPrev.set(s.id, { n: nt.n_decoded, ts: now });
+    }
+  }
+
+  // ---------- expert telemetry (hex heat map) ----------
+  function expertRateLayer(d) {
+    const now = performance.now();
+    const prev = state.expPrevLay;
+    const lay = (d && d.hits_layer) || [];
+    const out = lay.map(() => []);
+    if (d && d.enabled && lay.length && prev && prev.rows && prev.rows.length === lay.length && now > prev.ts) {
+      const dt = (now - prev.ts) / 1000;
+      for (let il = 0; il < lay.length; il++) {
+        const cur = lay[il] || [], old = prev.rows[il] || [];
+        for (let e = 0; e < cur.length; e++) out[il][e] = Math.max(0, ((cur[e] || 0) - (old[e] || 0)) / dt);
+      }
+    }
+    if (d && d.enabled) state.expPrevLay = { rows: lay.map(r => (r || []).slice()), ts: now };
+    return out;
+  }
+  function groupRange() {
+    const nl = state.exp && state.exp.hits_layer ? state.exp.hits_layer.length : 48;
+    if (state.expGroup === "all") return [0, nl];
+    const ab = state.expGroup.split("-").map(Number);
+    return [ab[0], Math.min(ab[1] + 1, nl)];
+  }
+  function expVals() {
+    const d = state.exp;
+    if (!d || !d.enabled || !d.hits || !d.hits.length) return null;
+    const n = d.hits.length;
+    const vals = new Array(n).fill(0);
+    const lay = d.hits_layer || [];
+    const ab = groupRange();
+    if (state.expMode === "share" || !lay.length) {
+      for (let il = ab[0]; il < ab[1]; il++) { const rw = lay[il]; if (!rw) continue; for (let e = 0; e < n; e++) vals[e] += rw[e] || 0; }
+    } else {
+      const rl = expertRateLayer(d);
+      for (let il = ab[0]; il < ab[1]; il++) { const rw = rl[il]; if (!rw) continue; for (let e = 0; e < n; e++) vals[e] += rw[e] || 0; }
+    }
+    return vals;
+  }
+  function expertRate(d) {
+    const now = performance.now();
+    const rate = [];
+    const prev = state.expPrev;
+    if (d && d.enabled && d.hits && prev && prev.hits && now > prev.ts) {
+      const dt = (now - prev.ts) / 1000;
+      for (let i = 0; i < d.hits.length; i++) {
+        rate[i] = Math.max(0, (d.hits[i] - (prev.hits[i] || 0)) / dt);
+      }
+    }
+    if (d && d.enabled) state.expPrev = { hits: d.hits.slice(), ts: now };
+    return rate;
+  }
+  function hexPath(g, cx, cy, r) {
+    g.beginPath();
+    for (let k = 0; k < 6; k++) {
+      const a = Math.PI / 180 * (60 * k - 30);
+      const px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
+      if (k) g.lineTo(px, py); else g.moveTo(px, py);
+    }
+    g.closePath();
+  }
+  function drawHexMap() {
+    const canvas = $("exp-map"), key = $("exp-key");
+    if (!canvas || !canvas.clientWidth) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight || 108;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const g = canvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const d = state.exp;
+    if (!d || !d.enabled || !d.hits || !d.hits.length) {
+      $("exp-n").textContent = "–"; $("exp-hps").textContent = "–"; $("exp-top").textContent = "–";
+      key.textContent = "telemetry off — start the server with LLAMA_EXPERT_TELEMETRY=1";
+      return;
+    }
+    const n = d.hits.length;
+    const rate = expertRate(d);
+    state.expRate = rate;
+    const ab = groupRange();
+    let vals = expVals();
+    if (!vals) return;
+    let mx = 0;
+    for (let i = 0; i < n; i++) if (vals[i] > mx) mx = vals[i];
+    // heat with no rate window yet falls back to cumulative hits of the group
+    if (mx === 0 && state.expMode !== "share") {
+      const lay = d.hits_layer || [];
+      vals = new Array(n).fill(0);
+      for (let il = ab[0]; il < ab[1]; il++) { const rw = lay[il]; if (!rw) continue; for (let e = 0; e < n; e++) vals[e] += rw[e] || 0; }
+      for (let i = 0; i < n; i++) if (vals[i] > mx) mx = vals[i];
+    }
+    let sum = 0, top = 0;
+    for (let i = 0; i < n; i++) { sum += vals[i]; if (vals[i] > (vals[top] || 0)) top = i; }
+    const bmx = mx;
+    const cols = Math.max(8, Math.ceil(Math.sqrt(n * 1.9)));
+    const rows = Math.ceil(n / cols);
+    const r = Math.min(w / cols / 1.92, h / rows / 1.66);
+    const dx = r * 1.92, dy = r * 1.66;
+    const ox = (w - cols * dx - dx / 2) / 2 + r * 0.96;
+    const oy = (h - rows * dy) / 2 + r * 0.83;
+    for (let i = 0; i < n; i++) {
+      const col = i % cols, row = Math.floor(i / cols);
+      const cx = ox + col * dx + (row % 2 ? dx / 2 : 0);
+      const cy = oy + row * dy;
+      const t = bmx > 0 ? Math.sqrt(Math.max(0, vals[i]) / bmx) * (state.expMode === "share" ? 0.9 : 1) : 0;
+      hexPath(g, cx, cy, r * 0.9);
+      if (t > 0.02) {
+        g.shadowColor = "rgba(255,150,50," + (0.2 + 0.6 * t).toFixed(3) + ")";
+        g.shadowBlur = 3 + 12 * t;
+        g.fillStyle = "rgba(" + Math.round(184 + 71 * t) + "," + Math.round(64 + 117 * t) + "," + Math.round(26 + 45 * t) + "," + (0.16 + 0.78 * t).toFixed(3) + ")";
+      } else {
+        g.shadowBlur = 0;
+        g.fillStyle = "rgba(255,255,255,0.045)";
+      }
+      g.fill();
+      g.shadowBlur = 0;
+      g.strokeStyle = "rgba(255,255,255,0.05)";
+      g.lineWidth = 0.5;
+      g.stroke();
+    }
+    $("exp-n").textContent = n;
+    $("exp-hps").textContent = sum.toFixed(1);
+    $("exp-top").textContent = "#" + top;
+    key.textContent = n + " experts · " + (state.expMode === "share" ? "cumulative share" : sum.toFixed(1) + " hits/s") +
+      " · group " + state.expGroup + " · hottest #" + top +
+      " · idle hexes = no hits in this window";
+  }
+
+  // ---------- charts ----------
+  function spark(canvas, hist) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 300, h = canvas.clientHeight || 74;
+    if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+    const g = canvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.strokeStyle = "#232a34"; g.beginPath(); g.moveTo(0, h - 1); g.lineTo(w, h - 1); g.stroke();
+    if (hist.length < 2) return;
+    const max = Math.max(...hist, 1);
+    g.strokeStyle = "#cfd6df"; g.lineWidth = 1.2; g.beginPath();
+    hist.forEach((v, i) => { const x = i / (hist.length - 1) * w, y = h - 2 - (v / max) * (h - 6); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+
+  // ---------- render ----------
+  function renderHero() {
+    const busy = state.slots.filter(s => s.is_processing);
+    let decLive = null, preLive = null;
+    for (const s of busy) { const r = slotRate(s); if (r !== null) { decLive = (decLive || 0) + r; } }
+    const dec = state.lastReq ? state.lastReq.dec : decLive;
+    const pre = state.lastReq ? state.lastReq.pre : preLive;
+    const showDec = busy.length ? decLive : (state.lastReq ? state.lastReq.dec : null);
+    const showPre = busy.length ? null : (state.lastReq ? state.lastReq.pre : null);
+    $("dec").textContent = showDec === null ? "–" : fmt(showDec);
+    $("pre").textContent = showPre === null ? "–" : fmt(showPre);
+    $("dec-sub").textContent = state.slots.length ? state.slots.length + " slot" + (state.slots.length > 1 ? "s" : "") + " · " + (busy.length ? "decoding" : "idle") : "– slots";
+    const lr = state.lastReq;
+    $("pre-sub").textContent = lr ? "last prompt " + fmtInt(lr.prompt) + " tok · " + (lr.prompt ? Math.round(100 * lr.cache / lr.prompt) : 0) + "% cached" : "last prompt – tok · – cached";
+    if (busy.length && decLive !== null) { state.decHist.push(decLive); if (state.decHist.length > SPARK_N) state.decHist.shift(); }
+    if (!busy.length && state.lastReq) { /* keep history as-is */ }
+    spark($("dec-chart"), state.decHist);
+    spark($("pre-chart"), state.preHist.length ? state.preHist : (state.lastReq ? [state.lastReq.pre] : []));
+    $("dot").className = "dot " + (state.err ? "err" : "ok");
+  }
+
+  function renderReq() {
+    $("tab-req").textContent = state.recent.length;
+    const rows = state.recent.slice(0, RECENT_N).map(r =>
+      `<tr><td>${clock(r.t)}</td><td>${r.id}</td><td>gen</td><td class="num">${fmtInt(r.out)}</td><td class="num">${fmt(r.rate)}</td><td class="num">${r.dur.toFixed(1)} s</td></tr>`).join("");
+    $("req-table").innerHTML = rows ? `<table><thead><tr><th>Time</th><th>ID</th><th>Endpoint</th><th class="num">Output</th><th class="num">Rate</th><th class="num">Duration</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">no requests yet</div>';
+
+    const bars = state.recent.slice(0, BARS_N).reverse();
+    const max = Math.max(...bars.map(b => b.prompt + b.out), 1);
+    $("bars").innerHTML = bars.map(b => {
+      const ph = (b.prompt / max) * 88, gh = (b.out / max) * 88;
+      return `<div class="b" title="${fmtInt(b.prompt)} read / ${fmtInt(b.out)} gen"><i class="p" style="height:${ph}px"></i><i class="g" style="height:${gh}px"></i></div>`;
+    }).join("") || '<div class="empty">–</div>';
+    $("bars-n").textContent = "last " + bars.length;
+
+    const lr = state.lastReq;
+    dl($("last-dl"), [
+      ["Prompt", lr ? fmtInt(lr.prompt) + " tok" : null],
+      ["Prefix cache hit", lr && lr.prompt ? Math.round(100 * lr.cache / lr.prompt) + "%" : null],
+      ["Decode", lr ? fmt(lr.dec) + " tok/s" : null],
+      ["Prefill", lr ? fmt(lr.pre) + " tok/s" : null],
+    ]);
+    const c = state.metrics ? state.metrics.counters : {};
+    const pred = c["llamacpp:tokens_predicted_total"], prompt = c["llamacpp:prompt_tokens_total"];
+    const predSec = c["llamacpp:tokens_predicted_seconds_total"], promptSec = c["llamacpp:prompt_tokens_seconds_total"];
+    dl($("best-dl"), [
+      ["Decode", pred && predSec ? fmt(pred / predSec) + " tok/s" : null],
+      ["Prefill", prompt && c["llamacpp:prompt_seconds_total"] ? fmt(prompt / c["llamacpp:prompt_seconds_total"]) + " tok/s" : null],
+    ]);
+    const cacheNow = state.slots.reduce((a, s) => a + (s.n_prompt_tokens_cache || 0), 0);
+    if (cacheNow > (state.cachePrev || 0)) state.lastHit = Date.now();
+    state.cachePrev = cacheNow;
+    dl($("conv-dl"), [
+      ["Cached now", fmtInt(cacheNow) + " tok"],
+      ["Reused since start", c["llamacpp:prompt_tokens_cached_total"] !== undefined ? fmtInt(c["llamacpp:prompt_tokens_cached_total"]) + " tok" : null],
+      ["Hit rate", c["llamacpp:prompt_tokens_cached_total"] !== undefined && c["llamacpp:prompt_tokens_total"] ? Math.round(100 * c["llamacpp:prompt_tokens_cached_total"] / c["llamacpp:prompt_tokens_total"]) + "%" : null],
+      ["Last hit", state.lastHit ? clock(state.lastHit) : null],
+    ]);
+    const t = totalsView();
+    dl($("totals-dl"), [
+      ["Requests served", fmtInt(t.req)],
+      ["Tokens written", fmtInt(t.written)],
+      ["Prompt tokens", fmtInt(t.prompt)],
+      ["Reused from cache", fmtInt(t.reused)],
+      ["Time reading", secs(t.readSec)],
+      ["Time generating", secs(t.genSec)],
+      ["Average decode", t.genSec ? fmt(t.written / t.genSec) + " tok/s" : null],
+      ["Average read", t.readSec ? fmt(t.prompt / t.readSec) + " tok/s" : null],
+      ["Uptime", state.startedAt ? secs(Date.now() / 1000 - state.startedAt) : "–"],
+    ]);
+  }
+
+  function totalsView() {
+    const c = state.metrics && state.metrics.counters ? state.metrics.counters : {};
+    const pick = (k, fb) => c[k] !== undefined ? c[k] : fb;
+    return {
+      req: state.reqCount,
+      written: pick("llamacpp:tokens_predicted_total", state.totals.written),
+      prompt: pick("llamacpp:prompt_tokens_total", state.totals.prompt),
+      reused: pick("llamacpp:prompt_tokens_cached_total", state.totals.reused),
+      readSec: pick("llamacpp:prompt_seconds_total", state.totals.readSec),
+      genSec: pick("llamacpp:tokens_predicted_seconds_total", state.totals.genSec),
+    };
+  }
+
+  // ---------- hardware alerts ----------
+  function computeAlerts() {
+    const out = [];
+    const hw = state.hw;
+    if (hw && hw.enabled) {
+      (hw.gpus || []).forEach((g, i) => {
+        if (g.temp_c !== undefined && g.temp_c > 85) out.push("GPU " + i + " temp " + g.temp_c + " C");
+        if (g.mem_total_mib && g.mem_used_mib / g.mem_total_mib > 0.95) out.push("GPU " + i + " VRAM " + Math.round(100 * g.mem_used_mib / g.mem_total_mib) + "%");
+        if (g.power_mw && g.power_limit_mw && g.power_mw > 0.92 * g.power_limit_mw) out.push("GPU " + i + " power near limit");
+        const e = [g.ecc_correctable || 0, g.ecc_uncorrectable || 0];
+        state.prevEcc = state.prevEcc || {};
+        const pv = state.prevEcc[i];
+        // GeForce / non-ECC parts report ecc_supported:false — no rule there.
+        if (g.ecc_supported !== false && pv && (e[1] > pv[1] || e[0] > pv[0])) out.push("GPU " + i + " ECC +" + (e[1] - pv[1]) + "u / +" + (e[0] - pv[0]) + "c");
+        state.prevEcc[i] = e;
+      });
+    }
+    return out;
+  }
+
+  function dl(el, pairs) {
+    el.innerHTML = pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v === null || v === undefined || v === "" ? "–" : v}</dd>`).join("");
+  }
+
+  function renderSlots() {
+    $("tab-slots").textContent = state.slots.length;
+    if (!state.slots.length) { $("slot-cards").innerHTML = '<div class="empty">no slots reported — is /slots enabled?</div>'; return; }
+    const c = state.metrics ? state.metrics.counters : {};
+    const dT = c["llamacpp:spec_decode_num_draft_tokens_total"], aT = c["llamacpp:spec_decode_num_accepted_tokens_total"];
+    $("slot-cards").innerHTML = state.slots.map(s => {
+      const nt = (s.next_token && s.next_token[0]) || {};
+      const used = (s.n_prompt_tokens || 0) + (nt.n_decoded || 0);
+      const ctx = s.n_ctx || 0;
+      const rate = slotRate(s);
+      const st = s.is_processing ? (nt.n_decoded ? "decoding" : "reading") : "idle";
+      return `<div class="card">
+        <div class="k">Slot ${s.id} · <span class="st ${s.is_processing ? "gen" : ""}"><i></i>${st}</span></div>
+        <div class="big" style="margin-top:8px">${rate === null ? "–" : fmt(rate)}<small>tok/s</small></div>
+        <div class="bar"><i style="width:${ctx ? Math.min(100, 100 * used / ctx) : 0}%"></i></div>
+        <dl class="dl">
+          <dt>Context</dt><dd>${fmtInt(used)} / ${fmtInt(ctx)}</dd>
+          <dt>Cache hit</dt><dd>${s.n_prompt_tokens ? Math.round(100 * s.n_prompt_tokens_cache / s.n_prompt_tokens) + "%" : "–"}</dd>
+          <dt>Cached prefix</dt><dd>${fmtInt(s.n_prompt_tokens_cache)}</dd>
+          <dt>Prompt</dt><dd>${fmtInt(s.n_prompt_tokens)}</dd>
+          <dt>Output</dt><dd>${fmtInt(nt.n_decoded)}</dd>
+          <dt>Drafting</dt><dd>${dT ? Math.round(100 * aT / dT) + "% accepted · " + fmtInt(aT) + "/" + fmtInt(dT) : "–"}</dd>
+        </dl>
+      </div>`;
+    }).join("");
+  }
+
+  function renderHw() {
+    const hw = state.hw;
+    $("hw-gpus").innerHTML = (!hw || !hw.enabled)
+      ? '<div class="card" style="max-width:640px"><h3>GPU telemetry</h3><div class="empty">NVML unavailable — /hardware disabled (no NVIDIA management library on this host)</div></div>'
+      : (hw.gpus || []).map((g, i) => `<div class="card" style="max-width:640px;margin-bottom:8px">
+          <div class="k">GPU ${i} · ${g.name || "?"}</div>
+          <dl class="dl">
+            <dt>Utilization</dt><dd>${g.util_gpu !== undefined ? g.util_gpu + "% gpu" : "–"} · ${g.util_mem !== undefined ? g.util_mem + "% mem" : ""}</dd>
+            <dt>Memory</dt><dd>${g.mem_used_mib !== undefined ? fmtInt(g.mem_used_mib) + " / " + fmtInt(g.mem_total_mib) + " MiB" : "–"}</dd>
+            <dt>Power</dt><dd>${g.power_mw ? (g.power_mw / 1000).toFixed(1) + " W" + (g.power_limit_mw ? " / " + (g.power_limit_mw / 1000).toFixed(0) + " W limit" : "") : "–"}</dd>
+            <dt>Temperature</dt><dd>${g.temp_c !== undefined ? g.temp_c + " °C" : "–"}</dd>
+            <dt>SM clock</dt><dd>${g.clock_sm_mhz !== undefined ? g.clock_sm_mhz + " MHz" : "–"}</dd>
+            <dt>ECC aggregate</dt><dd>${g.ecc_supported === false ? "n/a (no ECC on this GPU)" : (g.ecc_correctable !== undefined ? fmtInt(g.ecc_correctable) + "c · " + fmtInt(g.ecc_uncorrectable) + "u" : "–")}</dd>
+          </dl>
+        </div>`).join("") || '<div class="empty">no GPUs reported</div>';
+    const p = state.props || {};
+    dl($("hw-dl"), [
+      ["Model", p.model_path ? p.model_path.split("/").pop() : null],
+      ["Slots", p.total_slots],
+      ["Context", p.default_generation_settings ? fmtInt(p.default_generation_settings.n_ctx) : null],
+      ["Build", p.build_info ? (p.build_info.build || p.build_info.version || JSON.stringify(p.build_info).slice(0, 60)) : null],
+      ["Driver", hw && hw.driver ? hw.driver : null],
+    ]);
+  }
+
+  function renderLogs() {
+    const srv = ((state.logSrv && state.logSrv.lines) || []).slice(-200).map(l =>
+      `<div class="row ${l.level >= 4 ? "w" : ""}"><span class="t">${clock(l.ts)}</span><span class="s">L${l.level}</span><span class="m">${l.text.replace(/</g, "&lt;")}</span></div>`).join("");
+    $("log-srv").innerHTML = srv || '<div class="empty">no server lines captured</div>';
+    const rows = state.logs.slice(-120).filter(l => !state.warnOnly || l.warn).map(l =>
+      `<div class="row ${l.warn ? "w" : ""}"><span class="t">${clock(l.t)}</span><span class="s">${l.src}</span><span class="m">${l.msg.replace(/</g, "&lt;")}</span></div>`).join("");
+    $("log-rows").innerHTML = rows || '<div class="empty">no events yet</div>';
+  }
+
+  function renderAll() {
+    if (state.props) {
+      const p = state.props;
+      const name = p.model_alias || (p.model_path ? p.model_path.split("/").pop() : "model");
+      $("model-sub").textContent = name + " · Ready";
+    }
+    renderHero(); renderReq(); renderSlots(); renderHw(); renderLogs();
+    const t = totalsView();
+    $("tick-tot").textContent = t.req + " requests · " + fmtInt(t.prompt) + " prompt · " + fmtInt(t.written) + " output";
+    const alerts = computeAlerts();
+    const wmsg = alerts.length ? "ALERT: " + alerts.join(" · ") : (state.err || "");
+    $("warn").textContent = wmsg;
+    $("warn").className = "warn" + (wmsg ? " on" : "");
+  }
+
+  // ---------- poll ----------
+  let busy = false;
+  async function tick(first) {
+    if (busy || !state.live) return;
+    busy = true;
+    try {
+      const jobs = [
+        get("/props").then(t => { state.props = JSON.parse(t); }).catch(e => { throw e; }),
+        get("/slots").then(t => { state.slots = JSON.parse(t); trackSlots(Date.now()); }).catch(e => { throw e; }),
+        getWithHeaders("/metrics").then(({ text, started }) => {
+          state.metrics = parseMetrics(text); state.metricsOk = true;
+          const h = parseFloat(started || "");
+          if (isFinite(h) && h > 0 && h < 1e11) state.startedAt = h;
+        }).catch(e => { state.metricsOk = false; }),
+        get("/experts").then(t => { state.exp = JSON.parse(t); }).catch(() => { state.exp = null; }),
+        get("/hardware").then(t => { state.hw = JSON.parse(t); }).catch(() => { state.hw = null; }),
+        get("/logs").then(t => { state.logSrv = JSON.parse(t); }).catch(() => { state.logSrv = null; }),
+      ];
+      const settled = await Promise.allSettled(jobs);
+      const err = settled.find(s => s.status === "rejected");
+      state.err = err ? (err.reason && err.reason.message) : null;
+      if (err) log("console", String(err.reason && err.reason.message), true);
+    } finally {
+      busy = false;
+      renderAll();
+      rememberSlots();
+      drawHexMap();
+    }
+  }
+
+  document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === t));
+    document.querySelectorAll("[id^=p-]").forEach(p => { p.hidden = p.id !== "p-" + t.dataset.p; });
+  }));
+  $("base").value = state.base; $("key").value = state.key;
+  $("base").addEventListener("change", () => { state.base = $("base").value.trim(); localStorage.setItem("console.base", state.base); tick(true); });
+  $("key").addEventListener("change", () => { state.key = $("key").value.trim(); localStorage.setItem("console.key", state.key); });
+  $("btn-poll").addEventListener("click", () => { state.live = !state.live; $("btn-poll").classList.toggle("on", state.live); });
+  $("btn-reload").addEventListener("click", () => {
+    state.recent = []; state.reqCount = 0;
+    try { localStorage.removeItem("console.recent"); localStorage.removeItem("console.reqCount"); } catch (e) {}
+    state.totals = { req: 0, written: 0, prompt: 0, reused: 0, readSec: 0, genSec: 0 }; state.decHist = []; state.preHist = []; tick(true);
+  });
+  $("exp-heat").addEventListener("click", () => { state.expMode = "heat"; $("exp-heat").classList.add("on"); $("exp-share").classList.remove("on"); drawHexMap(); });
+  $("exp-share").addEventListener("click", () => { state.expMode = "share"; $("exp-share").classList.add("on"); $("exp-heat").classList.remove("on"); drawHexMap(); });
+  $("exp-group").addEventListener("change", () => { state.expGroup = $("exp-group").value; drawHexMap(); });
+  window.addEventListener("resize", () => { renderAll(); drawHexMap(); });
+  log("console", "console started — polling /props /slots /metrics");
+  // ?shot=1 : synchronous pre-poll so a headless screenshot (taken right after
+  // load, before the first async tick resolves) still shows real data
+  if (new URLSearchParams(location.search).has("shot")) {
+    const xhr = (path) => {
+      try {
+        const x = new XMLHttpRequest();
+        x.open("GET", apiUrl(path), false);
+        x.send(null);
+        return x.status === 200 ? x.responseText : null;
+      } catch (e) { return null; }
+    };
+    const nap = (ms) => { const t = Date.now(); while (Date.now() - t < ms) { /* busy */ } };
+    for (let round = 0; round < 3; round++) {
+      const p = xhr("/props"); if (p) state.props = JSON.parse(p);
+      const s = xhr("/slots"); if (s) { state.slots = JSON.parse(s); trackSlots(Date.now()); }
+      const m = xhr("/metrics"); if (m) { state.metrics = parseMetrics(m); state.metricsOk = true; }
+      const e = xhr("/experts"); state.exp = e ? JSON.parse(e) : null;
+      const h = xhr("/hardware"); state.hw = h ? JSON.parse(h) : null;
+      const l = xhr("/logs"); state.logSrv = l ? JSON.parse(l) : null;
+      renderAll(); drawHexMap(); rememberSlots();
+      if (round < 2) nap(1600);
+    }
+    nap(300);
+  } else {
+    tick(true);
+  }
+  setInterval(() => tick(false), POLL_MS);
+})();
+</script>
+</body>
+</html>
