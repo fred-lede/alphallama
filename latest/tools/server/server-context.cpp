@@ -6306,6 +6306,16 @@ void server_routes::init_routes() {
             }
             out["layer_vals"] = lv;
         }
+        const int ng = llama_expert_telemetry_n_groups();
+        if (ng > 0) {
+            const double * gp = llama_expert_telemetry_groups();
+            json lgr = json::array();
+            for (int i = 0; i < nd * ng; i++) {
+                lgr.push_back(gp[i]);
+            }
+            out["n_groups"] = ng;
+            out["layer_groups"] = lgr;
+        }
         res->ok(out);
         return res;
     };

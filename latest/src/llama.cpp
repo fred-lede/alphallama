@@ -659,3 +659,11 @@ const double * llama_expert_telemetry_layer_vals(void) {
     return llama_expert_tel_layer_vals();
 }
 
+int llama_expert_telemetry_n_groups(void) {
+    return llama_expert_tel_n_groups();
+}
+
+const double * llama_expert_telemetry_groups(void) {
+    return llama_expert_tel_groups();
+}
+

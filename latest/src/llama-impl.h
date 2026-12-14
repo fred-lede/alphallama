@@ -123,3 +123,5 @@ void llama_expert_tel_register_dense(const void * scope, int il, struct ggml_ten
 void llama_expert_tel_keepalive(const void * scope, struct ggml_context * ctx0, struct ggml_cgraph * gf);
 int  llama_expert_tel_n_dense();
 const double * llama_expert_tel_layer_vals();
+int  llama_expert_tel_n_groups();
+const double * llama_expert_tel_groups();

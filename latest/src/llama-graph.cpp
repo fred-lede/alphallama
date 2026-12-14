@@ -45,6 +45,11 @@ static int                     g_expert_n = 0;
 // (main / MTP-NextN) never mix registrations.
 static std::map<const void *, std::map<int, ggml_tensor *>> g_dense_tel_ids;
 static std::vector<double>                                   g_dense_tel_vals;
+// Basalt-style density: per-layer channel-group RMS, flattened [il*G+g]. The
+// leading telemetry window is split into G groups so a dense model renders a
+// ~1k-cell honeycomb (64 layers x 16) instead of 64 fat hexes.
+static const int DENSE_TEL_GROUPS = 16;
+static std::vector<double>                                   g_dense_tel_groups;
 
 void llama_expert_tel_register(int il, ggml_tensor * ids, int n_expert) {
     if (!g_expert_tel_enabled || ids == nullptr || n_expert <= 0) {
@@ -67,6 +72,9 @@ void llama_expert_tel_register_dense(const void * scope, int il, ggml_tensor * t
     g_dense_tel_ids[scope][il] = t;
     if ((int) g_dense_tel_vals.size() <= il) {
         g_dense_tel_vals.resize((size_t) il + 1, 0.0);
+    }
+    if ((int) g_dense_tel_groups.size() <= (il + 1) * DENSE_TEL_GROUPS) {
+        g_dense_tel_groups.resize((size_t) (il + 1) * DENSE_TEL_GROUPS, 0.0);
     }
 }
 
@@ -144,7 +152,30 @@ void llama_expert_tel_collect(const void * scope) {
             const double v = (double) fbuf[(size_t) i];
             sumsq += v * v;
         }
-        g_dense_tel_vals[(size_t) kv.first] = std::sqrt(sumsq / (double) nr);
+        // sanity guard: a stale/uninitialized buffer (seen on the MTP-scope layer
+        // tensor) reads as ~1e36; real activation RMS is O(1-10)
+        const double rms = std::sqrt(sumsq / (double) nr);
+        if (std::isfinite(rms) && rms < 1e6) {
+            g_dense_tel_vals[(size_t) kv.first] = rms;
+        }
+        // per-group RMS over the SAME window (no extra D2H): contiguous channel
+        // chunks, so within-layer channel variance shows up as sparse hot cells
+        // instead of one fat uniform hex per layer.
+        const int G = DENSE_TEL_GROUPS;
+        if (nr >= G) {
+            const int64_t gs = nr / G;
+            for (int gi = 0; gi < G; gi++) {
+                double gsq = 0.0;
+                for (int64_t i = gi * gs; i < (gi + 1) * gs; i++) {
+                    const double v = (double) fbuf[(size_t) i];
+                    gsq += v * v;
+                }
+                const double grms = std::sqrt(gsq / (double) gs);
+                if (std::isfinite(grms) && grms < 1e6) {
+                    g_dense_tel_groups[(size_t) kv.first * G + gi] = grms;
+                }
+            }
+        }
     }
 }
 
@@ -154,6 +185,7 @@ void llama_expert_tel_reset() {
         std::fill(kv.second.begin(), kv.second.end(), 0);
     }
     std::fill(g_dense_tel_vals.begin(), g_dense_tel_vals.end(), 0.0);
+    std::fill(g_dense_tel_groups.begin(), g_dense_tel_groups.end(), 0.0);
 }
 
 int llama_expert_tel_n_layers() {
@@ -183,6 +215,14 @@ int llama_expert_tel_n_dense() {
 
 const double * llama_expert_tel_layer_vals() {
     return g_dense_tel_vals.data();
+}
+
+int llama_expert_tel_n_groups() {
+    return DENSE_TEL_GROUPS;
+}
+
+const double * llama_expert_tel_groups() {
+    return g_dense_tel_groups.data();
 }
 
 #include <random>

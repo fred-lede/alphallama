@@ -459,44 +459,50 @@
     }
     const busy = state.slots.some(s => s.is_processing);
     const pulse = busy ? 0.5 + 0.5 * Math.sin(performance.now() / 420) : 0;
-    // per-layer FFN activation RMS (dense heat) when telemetry provides it
+    // per-layer FFN activation RMS (dense heat) when telemetry provides it;
+    // newer servers also emit per-channel-group RMS (layer_groups) so a dense
+    // model renders a ~1k-cell Basalt-density honeycomb instead of 64 fat hexes
     const lv = (d.layer_vals && d.layer_vals.length) ? d.layer_vals : null;
+    const grp = (d.layer_groups && d.layer_groups.length && d.n_groups > 0) ? d.layer_groups : null;
+    const G = grp ? d.n_groups : 1;
+    const vals = grp || lv;
+    const cells = vals ? n * G : 0;
     let vmax = 0;
-    if (lv) for (let i = 0; i < lv.length; i++) if (lv[i] > vmax) vmax = lv[i];
-    const heat = !!(lv && vmax > 0);
+    if (vals) for (let i = 0; i < vals.length; i++) if (vals[i] > vmax) vmax = vals[i];
+    const heat = !!(vals && vmax > 0);
     const warm = heat && busy; // Basalt: warm ember field only while generating; idle = gray cells
     let hot = -1;
-    if (heat) for (let i = 0; i < lv.length; i++) if (lv[i] > (hot >= 0 ? lv[hot] : -1)) hot = i;
+    if (heat) for (let i = 0; i < vals.length; i++) if (vals[i] > (hot >= 0 ? vals[hot] : -1)) hot = i;
     // percentile scale on LOG values (Basalt actFeed p30/p97, but RMS is log-normal:
     // raw percentiles let one outlier layer squash the whole field to ~0)
     let sbase = 0, sscale = 1;
     if (heat) {
-      const sv = lv.slice().filter(v => v > 0).sort((a, b) => a - b);
+      const sv = vals.slice().filter(v => v > 0).sort((a, b) => a - b);
       if (sv.length) {
         const lg = sv.map(v => Math.log(v));
         sbase = Math.exp(lg[Math.floor(lg.length * .3)]);
         const stop = Math.exp(lg[Math.min(lg.length - 1, Math.floor(lg.length * .97))]);
         sscale = Math.max(1e-6, Math.log(stop) - Math.log(sbase));
       }
-      if (!state.expSpark || state.expSpark.length !== n) state.expSpark = new Float32Array(n);
+      if (!state.expSpark || state.expSpark.length !== cells) state.expSpark = new Float32Array(cells);
     }
-    const cols = Math.max(8, Math.ceil(Math.sqrt(n * 1.9)));
-    const rows = Math.ceil(n / cols);
+    const cols = Math.max(8, Math.ceil(Math.sqrt(cells * 1.9)));
+    const rows = Math.ceil(cells / cols);
     const r = Math.min(w / (cols * 1.92 + 0.84), h / rows / 1.66);
     const dx = r * 1.92, dy = r * 1.66;
     const ox = (w - cols * dx - r * 0.84) / 2 + r * 0.9;
     const oy = (h - rows * dy) / 2 + r * 0.83;
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < cells; i++) {
       const col = i % cols, row = Math.floor(i / cols);
       const cx = ox + col * dx + (row % 2 ? dx / 2 : 0);
       const cy = oy + row * dy;
       hexPath(g, cx, cy, r * 0.9);
       let s = 0;
       if (warm) {
-        const t = Math.min(1, Math.max(0, ((i < lv.length ? lv[i] : sbase) - sbase) / sscale));
+        const t = Math.min(1, Math.max(0, ((vals[i] || sbase) - sbase) / sscale));
         // spark: Poisson flash at a rate proportional to heat, decays ~0.28 s (Basalt actFrame)
         s = (state.expSpark[i] || 0) * (dt ? Math.exp(-dt / .28) : 0);
-        if (dt && Math.random() < t * dt * 3) s = 1;
+        if (dt && Math.random() < t * dt * (192 / cells)) s = 1; // keep ~Basalt spark density at any cell count
         state.expSpark[i] = s;
         // no per-cell glow: dense models have CONTIGUOUS hot layers (bottom rows all
         // t~1); any additive halo fuses neighbours into blobs. Depth comes from the
@@ -527,7 +533,7 @@
       }
     }
     key.textContent = heat
-      ? "dense model · " + n + " layers · FFN act RMS · hottest #" + hot + " · idle = no data yet"
+      ? "dense model · " + n + " layers × " + G + " groups · FFN act RMS · hottest #" + hot + " · idle = no data yet"
       : "dense model · " + n + " layers · no expert routing · " + (busy ? "all layers active" : "idle");
     if (heat) $("exp-top").textContent = "#" + hot;
     if (busy) {
