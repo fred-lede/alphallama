@@ -48,7 +48,7 @@ static std::vector<double>                                   g_dense_tel_vals;
 // Basalt-style density: per-layer channel-group RMS, flattened [il*G+g]. The
 // leading telemetry window is split into G groups so a dense model renders a
 // ~1k-cell honeycomb (64 layers x 16) instead of 64 fat hexes.
-static const int DENSE_TEL_GROUPS = 12;
+static const int DENSE_TEL_GROUPS = 8;
 static std::vector<double>                                   g_dense_tel_groups;
 
 void llama_expert_tel_register(int il, ggml_tensor * ids, int n_expert) {
