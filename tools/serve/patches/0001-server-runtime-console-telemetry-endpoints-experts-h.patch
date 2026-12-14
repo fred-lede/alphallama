@@ -1,35 +1,8 @@
-From 0719ea652e7fb303e6984f6de875669fdd4b1058 Mon Sep 17 00:00:00 2001
-From: fred <fred@localhost>
-Date: Sun, 13 Dec 2026 22:49:19 +0800
-Subject: [PATCH] server: runtime-console telemetry endpoints (/experts,
- /hardware, /logs)
-
-- expert routing hits per MoE layer, gated by LLAMA_EXPERT_TELEMETRY=1:
-  register ids tensor at ffn_moe_topk cb, histogram after graph_compute,
-  public llama_expert_telemetry_* API, served at GET /experts
-- /hardware: NVML snapshot dlopen/LoadLibrary'd (nvml64.dll on Windows),
-  per-GPU util/mem/power/temp/clock/plimit + driver version + ecc_supported
-  (rc-based, so GeForce reports unsupported instead of fake zeros)
-- /logs: server log ring captured via llama_log_set wrapper, 512 lines
-- new routes added to the unauthenticated public path list
----
- include/llama.h                 |   9 ++
- src/llama-context.cpp           |   2 +
- src/llama-graph.cpp             |  86 ++++++++++++
- src/llama-impl.cpp              |   1 +
- src/llama-impl.h                |  10 ++
- src/llama.cpp                   |  39 ++++++
- tools/server/server-context.cpp | 241 ++++++++++++++++++++++++++++++++
- tools/server/server-context.h   |   3 +
- tools/server/server-http.cpp    |   3 +
- tools/server/server.cpp         |   3 +
- 10 files changed, 397 insertions(+)
-
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a82b..10738933c 100644
+index 71c907c..9df227f 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -568,6 +568,15 @@ extern "C" {
+@@ -565,6 +565,15 @@ extern "C" {
      // Frees all allocated memory
      LLAMA_API void llama_free(struct llama_context * ctx);
  
@@ -46,10 +19,10 @@ index 9cc17a82b..10738933c 100644
  
      LLAMA_API size_t llama_max_devices(void);
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 35308bf3e..8fad8765d 100644
+index c1345c6..fe5d176 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1887,6 +1887,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1926,6 +1926,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -59,10 +32,10 @@ index 35308bf3e..8fad8765d 100644
  
      return res;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 31200d0d1..886a7ead8 100644
+index ff327f2..80b1a8d 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -23,6 +23,91 @@
+@@ -24,6 +24,91 @@
  #include <array>
  #include <cstring>
  #include <numeric>
@@ -153,8 +126,8 @@ index 31200d0d1..886a7ead8 100644
 +
  #include <random>
  #include <sstream>
- #include <string>
-@@ -2482,6 +2567,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+ #include <thread>
+@@ -2510,6 +2595,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(selected_experts->src[0], "ffn_moe_argsort", il);
      }
      cb(selected_experts, "ffn_moe_topk", il);
@@ -163,7 +136,7 @@ index 31200d0d1..886a7ead8 100644
      if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
          // TODO: Use scalar div instead when/if implemented
 diff --git a/src/llama-impl.cpp b/src/llama-impl.cpp
-index 9c39c921c..5e2924930 100644
+index 4ca836c..d1c53ad 100644
 --- a/src/llama-impl.cpp
 +++ b/src/llama-impl.cpp
 @@ -7,6 +7,7 @@
@@ -175,10 +148,10 @@ index 9c39c921c..5e2924930 100644
  #include <cstdarg>
  #include <cstring>
 diff --git a/src/llama-impl.h b/src/llama-impl.h
-index 927657ba4..44629332f 100644
+index 884dca6..5299c66 100644
 --- a/src/llama-impl.h
 +++ b/src/llama-impl.h
-@@ -107,3 +107,13 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t);
+@@ -109,3 +109,13 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t);
  
  // arrays are rendered only until the result is longer than max_len
  std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t max_len = SIZE_MAX);
@@ -193,7 +166,7 @@ index 927657ba4..44629332f 100644
 +const uint64_t * llama_expert_tel_ptr_layer(int il);
 +bool llama_expert_tel_enabled();
 diff --git a/src/llama.cpp b/src/llama.cpp
-index cee6a7dc4..6551fcba6 100644
+index cee6a7d..6551fcb 100644
 --- a/src/llama.cpp
 +++ b/src/llama.cpp
 @@ -612,3 +612,42 @@ const char * llama_print_system_info(void) {
@@ -240,7 +213,7 @@ index cee6a7dc4..6551fcba6 100644
 +}
 +
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index a9040260c..32c52dd58 100644
+index 2087096..806e8c8 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -30,6 +30,7 @@
@@ -251,7 +224,7 @@ index a9040260c..32c52dd58 100644
  #include <filesystem>
  #include <random>
  #include <utility>
-@@ -5722,7 +5723,192 @@ static json parse_tts_body(const server_http_req & req) {
+@@ -5887,7 +5888,196 @@ static json parse_tts_body(const server_http_req & req) {
      return body;
  }
  
@@ -264,6 +237,7 @@ index a9040260c..32c52dd58 100644
 +#include <windows.h>
 +#define NVML_LIB  "nvml64.dll"
 +#define NVML_LIB2 "nvidia-ml.dll"
++#define NVML_LIB3 "nvml.dll" // driver >= R570 ships the lib under this name
 +namespace nvml_dll {
 +inline void * open(const char * name) { return (void *) LoadLibraryA(name); }
 +inline void * sym(void * h, const char * n) { return (void *) GetProcAddress((HMODULE) h, n); }
@@ -309,6 +283,9 @@ index a9040260c..32c52dd58 100644
 +        x.handle = nvml_dll::open(NVML_LIB);
 +        if (!x.handle) {
 +            x.handle = nvml_dll::open(NVML_LIB2);
++        }
++        if (!x.handle) {
++            x.handle = nvml_dll::open(NVML_LIB3);
 +        }
 +        if (x.handle) {
 +            x.init     = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlInit_v2");
@@ -444,7 +421,7 @@ index a9040260c..32c52dd58 100644
      // IMPORTANT: all lambda functions must start with create_response()
      // this is to ensure that the server_res_generator can handle sleeping case correctly
  
-@@ -5888,6 +6074,61 @@ void server_routes::init_routes() {
+@@ -6053,6 +6243,61 @@ void server_routes::init_routes() {
          return res;
      };
  
@@ -507,7 +484,7 @@ index a9040260c..32c52dd58 100644
          auto res = create_response();
          if (!params.endpoint_props) {
 diff --git a/tools/server/server-context.h b/tools/server/server-context.h
-index 2c91d53a4..106a80625 100644
+index acf4a7e..37d04ae 100644
 --- a/tools/server/server-context.h
 +++ b/tools/server/server-context.h
 @@ -119,6 +119,9 @@ struct server_routes {
@@ -521,10 +498,18 @@ index 2c91d53a4..106a80625 100644
      server_http_context::handler_t post_completions;
      server_http_context::handler_t post_completions_oai;
 diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
-index d1f31e3ae..510a9fb88 100644
+index 04dbfc9..081bd74 100644
 --- a/tools/server/server-http.cpp
 +++ b/tools/server/server-http.cpp
-@@ -61,6 +61,9 @@ static void log_server_request(const httplib::Request & req, const httplib::Resp
+@@ -9,6 +9,7 @@
+ #include <algorithm>
+ #include <cctype>
+ #include <cstdio>
++#include <filesystem>
+ #include <functional>
+ #include <future>
+ #include <memory>
+@@ -61,6 +62,9 @@ static void log_server_request(const httplib::Request & req, const httplib::Resp
          || req.path == "/models"
          || req.path == "/v1/models"
          || req.path == "/props"
@@ -534,11 +519,81 @@ index d1f31e3ae..510a9fb88 100644
          || req.path == "/metrics"
      ) {
          return;
+@@ -344,7 +348,26 @@ bool server_http_context::init_listener(const common_params & params) {
+         return endpoints;
+     }();
+ 
+-    auto middleware_validate_api_key = [api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
++    // Files under --path are page assets (e.g. the console), not API routes: a browser navigation
++    // cannot carry an Authorization header, so they must load without a key like the embedded UI.
++    const auto is_public_static_get = [public_path = params.public_path, api_prefix = params.api_prefix](const httplib::Request & req) {
++        if (public_path.empty() || req.method != "GET") {
++            return false;
++        }
++        const std::string prefix = api_prefix + "/";
++        if (req.path.size() <= prefix.size() || req.path.compare(0, prefix.size(), prefix) != 0) {
++            return false;
++        }
++        const std::string rel = req.path.substr(prefix.size());
++        if (rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos) {
++            return false;
++        }
++        std::error_code ec;
++        const auto file = std::filesystem::u8path(public_path) / std::filesystem::u8path(rel);
++        return std::filesystem::is_regular_file(file, ec);
++    };
++
++    auto middleware_validate_api_key = [api_keys = params.api_keys, is_public_static_get](const httplib::Request & req, httplib::Response & res) {
+         // If API key is not set, skip validation
+         if (api_keys.empty()) {
+             return true;
+@@ -355,6 +378,11 @@ bool server_http_context::init_listener(const common_params & params) {
+             return true;
+         }
+ 
++        // Static page assets under --path load without a key; the page's JS carries the key for API calls
++        if (is_public_static_get(req)) {
++            return true;
++        }
++
+         // Check for API key in the Authorization header
+         std::string req_api_key = req.get_header_value("Authorization");
+         if (req_api_key.empty()) {
+@@ -391,9 +419,9 @@ bool server_http_context::init_listener(const common_params & params) {
+         return false;
+     };
+ 
+-    auto middleware_server_state = [this](const httplib::Request & req, httplib::Response & res) {
++    auto middleware_server_state = [this, is_public_static_get](const httplib::Request & req, httplib::Response & res) {
+         if (!is_ready.load()) {
+-            if (frontend_paths.count(req.path)) {
++            if (frontend_paths.count(req.path) || is_public_static_get(req)) {
+                 return true; // frontend asset, allow it to load and show "loading"
+             }
+             // no endpoints are allowed to be accessed when the server is not ready
+@@ -418,7 +446,7 @@ bool server_http_context::init_listener(const common_params & params) {
+     const bool managed_by_router = std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
+ 
+     // register server middlewares
+-    srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
++    srv->set_pre_routing_handler([&params, managed_by_router, is_public_static_get, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
+         if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {
+             SRV_WRN("rejected browser request on router child: %s %s\n", req.method.c_str(), req.path.c_str());
+             res.status = 403;
+@@ -450,7 +478,7 @@ bool server_http_context::init_listener(const common_params & params) {
+             res.set_content("", "text/html"); // blank response, no data
+             return httplib::Server::HandlerResponse::Handled; // skip further processing
+         }
+-        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0)) {
++        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0 || is_public_static_get(req))) {
+             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
+                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
+                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());
 diff --git a/tools/server/server.cpp b/tools/server/server.cpp
-index 8b9b73db7..00771cc31 100644
+index f38be74..87fdea7 100644
 --- a/tools/server/server.cpp
 +++ b/tools/server/server.cpp
-@@ -177,6 +177,9 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
+@@ -176,6 +176,9 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
      ctx_http.get ("/metrics",                  ex_wrapper(routes.get_metrics));
      ctx_http.get ("/props",                    ex_wrapper(routes.get_props));
      ctx_http.post("/props",                    ex_wrapper(routes.post_props));
@@ -548,6 +603,3 @@ index 8b9b73db7..00771cc31 100644
      ctx_http.get ("/models",                   ex_wrapper(routes.get_models));
      ctx_http.get ("/v1/models",                ex_wrapper(routes.get_models));
      ctx_http.post("/completion",               ex_wrapper(routes.post_completions)); // legacy
--- 
-2.43.0
-

@@ -103,6 +103,17 @@
   .tail { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 28px; border-top: 1px solid var(--line-soft); color: var(--fg-3); font-size: 12px; }
   .tail .tick { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
   .tail .tot { margin-left: auto; white-space: nowrap; color: var(--fg-3); }
+
+  .lock { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(9, 11, 13, .92); backdrop-filter: blur(6px); }
+  .lock[hidden] { display: none; }
+  .lock-card { width: min(400px, calc(100vw - 48px)); border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+  .lock-title { font: 700 20px/1 var(--font-sans); letter-spacing: -.03em; }
+  .lock-title b { color: var(--accent); }
+  .lock-sub { color: var(--fg-2); font-size: 13px; }
+  .lock-card input { background: var(--bg); border: 1px solid var(--line); color: var(--fg); font: 500 14px/1 var(--font-mono); height: 38px; padding: 0 12px; border-radius: 6px; outline: none; }
+  .lock-card input:focus { border-color: var(--accent); }
+  .lock-card button { background: var(--accent); border: none; color: #0B0D0F; font: 700 14px/1 var(--font-sans); height: 38px; border-radius: 6px; cursor: pointer; }
+  .lock-err { color: var(--err); font-size: 12.5px; }
 </style>
 </head>
 <body>
@@ -219,6 +230,16 @@
   <span class="tot" id="tick-tot">–</span>
 </footer>
 
+<div class="lock" id="lock" hidden>
+  <div class="lock-card">
+    <div class="lock-title">ALPHA<b>LLAMA</b></div>
+    <div class="lock-sub" id="lock-msg">This server requires an API key.</div>
+    <input type="password" id="lock-key" placeholder="api key" autocomplete="off" spellcheck="false">
+    <button id="lock-go">Unlock</button>
+    <div class="lock-err" id="lock-err"></div>
+  </div>
+</div>
+
 <script>
 (() => {
   "use strict";
@@ -247,10 +268,24 @@
     const b = state.base.replace(/\/+$/, "");
     return (b ? b : location.origin + dir) + path;
   }
+  function showLock(msg) {
+    const wasHidden = $("lock").hidden;
+    $("lock-msg").textContent = msg || "This server requires an API key.";
+    $("lock-err").textContent = "";
+    $("lock").hidden = false;
+    if (wasHidden) {
+      const inp = $("lock-key");
+      inp.value = state.key;
+      inp.focus();
+      inp.select();
+    }
+  }
+  function hideLock() { $("lock").hidden = true; }
   async function get(path) {
     const h = { };
     if (state.key) h["Authorization"] = "Bearer " + state.key;
     const r = await fetch(apiUrl(path), { headers: h });
+    if (r.status === 401) { showLock("API key required or invalid — enter it to continue."); throw new Error(path + " -> " + r.status); }
     if (!r.ok) throw new Error(path + " -> " + r.status);
     return r.text();
   }
@@ -258,6 +293,7 @@
     const h = { };
     if (state.key) h["Authorization"] = "Bearer " + state.key;
     const r = await fetch(apiUrl(path), { headers: h });
+    if (r.status === 401) { showLock("API key required or invalid — enter it to continue."); throw new Error(path + " -> " + r.status); }
     if (!r.ok) throw new Error(path + " -> " + r.status);
     return { text: await r.text(), started: r.headers.get("Process-Start-Time-Unix") };
   }
@@ -667,7 +703,7 @@
   // ---------- poll ----------
   let busy = false;
   async function tick(first) {
-    if (busy || !state.live) return;
+    if (busy || !state.live || !$("lock").hidden) return;
     busy = true;
     try {
       const jobs = [
@@ -701,6 +737,17 @@
   $("base").value = state.base; $("key").value = state.key;
   $("base").addEventListener("change", () => { state.base = $("base").value.trim(); localStorage.setItem("console.base", state.base); tick(true); });
   $("key").addEventListener("change", () => { state.key = $("key").value.trim(); localStorage.setItem("console.key", state.key); });
+  function applyLockKey() {
+    const v = $("lock-key").value.trim();
+    if (!v) { $("lock-err").textContent = "enter the API key first"; return; }
+    state.key = v;
+    try { localStorage.setItem("console.key", state.key); } catch (e) { /* storage unavailable */ }
+    $("key").value = state.key;
+    hideLock();
+    tick(true);
+  }
+  $("lock-go").addEventListener("click", applyLockKey);
+  $("lock-key").addEventListener("keydown", e => { if (e.key === "Enter") applyLockKey(); });
   $("btn-poll").addEventListener("click", () => { state.live = !state.live; $("btn-poll").classList.toggle("on", state.live); });
   $("btn-reload").addEventListener("click", () => {
     state.recent = []; state.reqCount = 0;
@@ -712,6 +759,15 @@
   $("exp-group").addEventListener("change", () => { state.expGroup = $("exp-group").value; drawHexMap(); });
   window.addEventListener("resize", () => { renderAll(); drawHexMap(); });
   log("console", "console started — polling /props /slots /metrics");
+  // probe before the first poll: a keyed server shows the lock overlay instead of a wall of 401s
+  (async () => {
+    try {
+      const h = { };
+      if (state.key) h["Authorization"] = "Bearer " + state.key;
+      const r = await fetch(apiUrl("/props"), { headers: h });
+      if (r.status === 401) showLock(state.key ? "Stored API key rejected — enter a valid one." : "This server requires an API key.");
+    } catch (e) { /* server unreachable: the dashboard shows its own error state */ }
+  })();
   // ?shot=1 : synchronous pre-poll so a headless screenshot (taken right after
   // load, before the first async tick resolves) still shows real data
   if (new URLSearchParams(location.search).has("shot")) {
@@ -719,6 +775,7 @@
       try {
         const x = new XMLHttpRequest();
         x.open("GET", apiUrl(path), false);
+        if (state.key) x.setRequestHeader("Authorization", "Bearer " + state.key);
         x.send(null);
         return x.status === 200 ? x.responseText : null;
       } catch (e) { return null; }

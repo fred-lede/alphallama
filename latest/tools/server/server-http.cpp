@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -347,7 +348,26 @@ bool server_http_context::init_listener(const common_params & params) {
         return endpoints;
     }();
 
-    auto middleware_validate_api_key = [api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
+    // Files under --path are page assets (e.g. the console), not API routes: a browser navigation
+    // cannot carry an Authorization header, so they must load without a key like the embedded UI.
+    const auto is_public_static_get = [public_path = params.public_path, api_prefix = params.api_prefix](const httplib::Request & req) {
+        if (public_path.empty() || req.method != "GET") {
+            return false;
+        }
+        const std::string prefix = api_prefix + "/";
+        if (req.path.size() <= prefix.size() || req.path.compare(0, prefix.size(), prefix) != 0) {
+            return false;
+        }
+        const std::string rel = req.path.substr(prefix.size());
+        if (rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos) {
+            return false;
+        }
+        std::error_code ec;
+        const auto file = std::filesystem::u8path(public_path) / std::filesystem::u8path(rel);
+        return std::filesystem::is_regular_file(file, ec);
+    };
+
+    auto middleware_validate_api_key = [api_keys = params.api_keys, is_public_static_get](const httplib::Request & req, httplib::Response & res) {
         // If API key is not set, skip validation
         if (api_keys.empty()) {
             return true;
@@ -355,6 +375,11 @@ bool server_http_context::init_listener(const common_params & params) {
 
         // If path is public or a UI asset, skip validation
         if (get_public_endpoints.count(req.path)) {
+            return true;
+        }
+
+        // Static page assets under --path load without a key; the page's JS carries the key for API calls
+        if (is_public_static_get(req)) {
             return true;
         }
 
@@ -394,9 +419,9 @@ bool server_http_context::init_listener(const common_params & params) {
         return false;
     };
 
-    auto middleware_server_state = [this](const httplib::Request & req, httplib::Response & res) {
+    auto middleware_server_state = [this, is_public_static_get](const httplib::Request & req, httplib::Response & res) {
         if (!is_ready.load()) {
-            if (frontend_paths.count(req.path)) {
+            if (frontend_paths.count(req.path) || is_public_static_get(req)) {
                 return true; // frontend asset, allow it to load and show "loading"
             }
             // no endpoints are allowed to be accessed when the server is not ready
@@ -421,7 +446,7 @@ bool server_http_context::init_listener(const common_params & params) {
     const bool managed_by_router = std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
 
     // register server middlewares
-    srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
+    srv->set_pre_routing_handler([&params, managed_by_router, is_public_static_get, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
         if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {
             SRV_WRN("rejected browser request on router child: %s %s\n", req.method.c_str(), req.path.c_str());
             res.status = 403;
@@ -453,7 +478,7 @@ bool server_http_context::init_listener(const common_params & params) {
             res.set_content("", "text/html"); // blank response, no data
             return httplib::Server::HandlerResponse::Handled; // skip further processing
         }
-        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0)) {
+        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0 || is_public_static_get(req))) {
             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());

@@ -5897,6 +5897,7 @@ static json parse_tts_body(const server_http_req & req) {
 #include <windows.h>
 #define NVML_LIB  "nvml64.dll"
 #define NVML_LIB2 "nvidia-ml.dll"
+#define NVML_LIB3 "nvml.dll" // driver >= R570 ships the lib under this name
 namespace nvml_dll {
 inline void * open(const char * name) { return (void *) LoadLibraryA(name); }
 inline void * sym(void * h, const char * n) { return (void *) GetProcAddress((HMODULE) h, n); }
@@ -5942,6 +5943,9 @@ nvml_api & nvml() {
         x.handle = nvml_dll::open(NVML_LIB);
         if (!x.handle) {
             x.handle = nvml_dll::open(NVML_LIB2);
+        }
+        if (!x.handle) {
+            x.handle = nvml_dll::open(NVML_LIB3);
         }
         if (x.handle) {
             x.init     = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlInit_v2");
