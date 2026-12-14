@@ -260,7 +260,7 @@
     lastReq: null, best: { dec: 0, pre: 0 },
     recent: loadRecent(), reqSeq: 0, busySeen: new Map(), reqCount: parseInt(localStorage.getItem("console.reqCount") || "0", 10) || 0,
     totals: { req: 0, written: 0, prompt: 0, reused: 0, readSec: 0, genSec: 0 },
-    logs: [], warnOnly: false, expMode: "heat", expGroup: "all",
+    logs: [], warnOnly: false, expMode: "heat", expGroup: "all", expLayerAnim: false,
   };
 
   function apiUrl(path) {
@@ -432,6 +432,65 @@
     }
     g.closePath();
   }
+  function drawLayerMap(d, canvas, key) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight || 108;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const g = canvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const n = d.model_n_layer || 0;
+    $("exp-n").textContent = n || "–"; $("exp-hps").textContent = "–"; $("exp-top").textContent = "–";
+    if (!n) {
+      key.textContent = "telemetry on — no model loaded (layer count unavailable)";
+      state.expLayerAnim = false;
+      return;
+    }
+    const busy = state.slots.some(s => s.is_processing);
+    const pulse = busy ? 0.5 + 0.5 * Math.sin(performance.now() / 420) : 0;
+    const cols = Math.max(8, Math.ceil(Math.sqrt(n * 1.9)));
+    const rows = Math.ceil(n / cols);
+    const r = Math.min(w / cols / 1.92, h / rows / 1.66);
+    const dx = r * 1.92, dy = r * 1.66;
+    const ox = (w - cols * dx - dx / 2) / 2 + r * 0.96;
+    const oy = (h - rows * dy) / 2 + r * 0.83;
+    for (let i = 0; i < n; i++) {
+      const col = i % cols, row = Math.floor(i / cols);
+      const cx = ox + col * dx + (row % 2 ? dx / 2 : 0);
+      const cy = oy + row * dy;
+      hexPath(g, cx, cy, r * 0.9);
+      if (busy) {
+        // uniform soft pulse: all layers active, no per-layer data claimed
+        g.shadowColor = "rgba(90,140,255," + (0.10 + 0.18 * pulse).toFixed(3) + ")";
+        g.shadowBlur = 2 + 5 * pulse;
+        g.fillStyle = "rgba(110,150,255," + (0.10 + 0.14 * pulse).toFixed(3) + ")";
+      } else {
+        g.shadowBlur = 0;
+        g.fillStyle = "rgba(255,255,255,0.045)";
+      }
+      g.fill();
+      g.shadowBlur = 0;
+      g.strokeStyle = "rgba(255,255,255,0.05)";
+      g.lineWidth = 0.5;
+      g.stroke();
+    }
+    key.textContent = "dense model · " + n + " layers · no expert routing · " + (busy ? "all layers active" : "idle");
+    if (busy) {
+      // smooth pulse between polls: one rAF loop per dense/busy episode
+      if (!state.expLayerAnim) {
+        state.expLayerAnim = true;
+        requestAnimationFrame(function loop() {
+          if (!state.expLayerAnim) return;
+          const dd = state.exp;
+          if (!dd || !dd.enabled || (dd.hits && dd.hits.length)) { state.expLayerAnim = false; return; }
+          drawLayerMap(dd, canvas, key);
+          requestAnimationFrame(loop);
+        });
+      }
+    } else {
+      state.expLayerAnim = false;
+    }
+  }
   function drawHexMap() {
     const canvas = $("exp-map"), key = $("exp-key");
     if (!canvas || !canvas.clientWidth) return;
@@ -442,11 +501,18 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
     const d = state.exp;
-    if (!d || !d.enabled || !d.hits || !d.hits.length) {
+    if (!d || !d.enabled) {
       $("exp-n").textContent = "–"; $("exp-hps").textContent = "–"; $("exp-top").textContent = "–";
       key.textContent = "telemetry off — start the server with LLAMA_EXPERT_TELEMETRY=1";
+      state.expLayerAnim = false;
       return;
     }
+    if (!d.hits || !d.hits.length) {
+      // dense (non-MoE) model: no expert routing — structural map, one hex per transformer layer
+      drawLayerMap(d, canvas, key);
+      return;
+    }
+    state.expLayerAnim = false;
     const n = d.hits.length;
     const rate = expertRate(d);
     state.expRate = rate;

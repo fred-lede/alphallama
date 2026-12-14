@@ -6271,6 +6271,8 @@ void server_routes::init_routes() {
         auto res = create_response(true);
         json out = json::object();
         out["enabled"] = llama_expert_telemetry_enabled();
+        llama_model * model_tel = ctx_server.model_tgt;
+        out["model_n_layer"] = model_tel ? llama_model_n_layer(model_tel) : 0;
         const int n = llama_expert_telemetry_n_experts();
         out["n_expert"] = n;
         std::vector<uint64_t> hits(n > 0 ? (size_t) n : 0, 0);
