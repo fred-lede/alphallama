@@ -151,3 +151,6 @@ a.out.*
 
 # vendored engine build artifacts
 latest/build/
+
+# Patch backups
+*.patch.bak
