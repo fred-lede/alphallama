@@ -839,8 +839,10 @@
         get("/slots").then(t => { state.slots = JSON.parse(t); trackSlots(Date.now()); }).catch(e => { throw e; }),
         getWithHeaders("/metrics").then(({ text, started }) => {
           state.metrics = parseMetrics(text); state.metricsOk = true;
-          const h = parseFloat(started || "");
-          if (isFinite(h) && h > 0 && h < 1e11) state.startedAt = h;
+          let h = parseFloat(started || "");
+          if (isFinite(h) && h > 1e11) h /= 1000; // accept ms-epoch headers
+          // epoch seconds only (2020-11 .. 2099); monotonic-clock builds show "–" (see README)
+          if (isFinite(h) && h > 1.6e9 && h < 4.1e9) state.startedAt = h;
         }).catch(e => { state.metricsOk = false; }),
         get("/experts").then(t => { state.exp = JSON.parse(t); }).catch(() => { state.exp = null; }),
         get("/hardware").then(t => { state.hw = JSON.parse(t); }).catch(() => { state.hw = null; }),
