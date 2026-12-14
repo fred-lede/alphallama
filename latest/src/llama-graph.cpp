@@ -40,6 +40,11 @@ static std::map<int, ggml_tensor *> g_expert_ids;
 static std::vector<uint64_t>   g_expert_hits;
 static std::map<int, std::vector<uint64_t>> g_expert_hits_lay;
 static int                     g_expert_n = 0;
+// dense (non-MoE) per-layer activation telemetry: FFN output RMS per layer.
+// Registry is scoped by graph result (res pointer) so that multiple graphs
+// (main / MTP-NextN) never mix registrations.
+static std::map<const void *, std::map<int, ggml_tensor *>> g_dense_tel_ids;
+static std::vector<double>                                   g_dense_tel_vals;
 
 void llama_expert_tel_register(int il, ggml_tensor * ids, int n_expert) {
     if (!g_expert_tel_enabled || ids == nullptr || n_expert <= 0) {
@@ -55,8 +60,45 @@ void llama_expert_tel_register(int il, ggml_tensor * ids, int n_expert) {
     }
 }
 
-void llama_expert_tel_collect() {
-    if (!g_expert_tel_enabled || g_expert_ids.empty()) {
+void llama_expert_tel_register_dense(const void * scope, int il, ggml_tensor * t) {
+    if (!g_expert_tel_enabled || t == nullptr || il < 0 || scope == nullptr) {
+        return;
+    }
+    g_dense_tel_ids[scope][il] = t;
+    if ((int) g_dense_tel_vals.size() <= il) {
+        g_dense_tel_vals.resize((size_t) il + 1, 0.0);
+    }
+}
+
+// Keeps the registered FFN output tensors alive until the end of the graph by
+// chaining small views of them into a graph-output sink. Without this, the
+// scheduler reuses their buffers right after the residual add (their liveness
+// ends there) and a later per-layer read returns the same last-writer data
+// for every layer.
+void llama_expert_tel_keepalive(const void * scope, struct ggml_context * ctx0, struct ggml_cgraph * gf) {
+    auto it = g_dense_tel_ids.find(scope);
+    if (!g_expert_tel_enabled || it == g_dense_tel_ids.end() || it->second.empty()) {
+        return;
+    }
+    int64_t nr = ggml_nelements(it->second.begin()->second);
+    for (auto & kv : it->second) {
+        nr = nr < ggml_nelements(kv.second) ? nr : ggml_nelements(kv.second);
+    }
+    if (nr <= 0) {
+        return;
+    }
+    ggml_tensor * sink = nullptr;
+    for (auto & kv : it->second) {
+        ggml_tensor * v = ggml_view_1d(ctx0, kv.second, nr, 0);
+        sink = sink == nullptr ? v : ggml_add(ctx0, sink, v);
+    }
+    ggml_set_name(sink, "expert_tel_sink");
+    ggml_set_output(sink);
+    ggml_build_forward_expand(gf, sink);
+}
+
+void llama_expert_tel_collect(const void * scope) {
+    if (!g_expert_tel_enabled || (g_expert_ids.empty() && g_dense_tel_ids.empty())) {
         return;
     }
     std::vector<int32_t> buf;
@@ -79,6 +121,31 @@ void llama_expert_tel_collect() {
             }
         }
     }
+    // dense layers: RMS of a leading window (<= 1024 floats, ~4KB D2H per layer).
+    // The same channel window is used for every layer, keeping the RMS values comparable.
+    // Only tensors registered for THIS graph (scope) are read; the keepalive sink
+    // (llama_expert_tel_keepalive) guarantees their buffers are not reused.
+    std::vector<float> fbuf;
+    auto dit = g_dense_tel_ids.find(scope);
+    if (dit != g_dense_tel_ids.end()) for (auto & kv : dit->second) {
+        ggml_tensor * t = kv.second;
+        if (t == nullptr || t->type != GGML_TYPE_F32) {
+            continue;
+        }
+        const int64_t n = ggml_nelements(t);
+        if (n <= 0 || (int) g_dense_tel_vals.size() <= kv.first) {
+            continue;
+        }
+        const int64_t nr = n < 1024 ? n : 1024;
+        fbuf.resize((size_t) nr);
+        ggml_backend_tensor_get(t, fbuf.data(), 0, (size_t) nr * sizeof(float));
+        double sumsq = 0.0;
+        for (int64_t i = 0; i < nr; i++) {
+            const double v = (double) fbuf[(size_t) i];
+            sumsq += v * v;
+        }
+        g_dense_tel_vals[(size_t) kv.first] = std::sqrt(sumsq / (double) nr);
+    }
 }
 
 void llama_expert_tel_reset() {
@@ -86,6 +153,7 @@ void llama_expert_tel_reset() {
     for (auto & kv : g_expert_hits_lay) {
         std::fill(kv.second.begin(), kv.second.end(), 0);
     }
+    std::fill(g_dense_tel_vals.begin(), g_dense_tel_vals.end(), 0.0);
 }
 
 int llama_expert_tel_n_layers() {
@@ -107,6 +175,14 @@ const uint64_t * llama_expert_tel_ptr() {
 
 bool llama_expert_tel_enabled() {
     return g_expert_tel_enabled;
+}
+
+int llama_expert_tel_n_dense() {
+    return (int) g_dense_tel_vals.size();
+}
+
+const double * llama_expert_tel_layer_vals() {
+    return g_dense_tel_vals.data();
 }
 
 #include <random>
@@ -2432,6 +2508,8 @@ ggml_tensor * llm_graph_context::build_ffn(
     if (down_b) {
         cur = ggml_add(ctx0, cur, down_b);
     }
+
+    llama_expert_tel_register_dense(res, il, cur);
 
     return cur;
 }

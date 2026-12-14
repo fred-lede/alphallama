@@ -573,6 +573,8 @@ extern "C" {
     LLAMA_API void llama_expert_telemetry_reset(void);
     LLAMA_API int  llama_expert_telemetry_n_layers(void);
     LLAMA_API const uint64_t * llama_expert_telemetry_hits_layer(int il);
+    LLAMA_API int  llama_expert_telemetry_n_dense(void);
+    LLAMA_API const double * llama_expert_telemetry_layer_vals(void);
 
     LLAMA_API int64_t llama_time_us(void);
 

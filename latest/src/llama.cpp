@@ -651,3 +651,11 @@ void llama_expert_telemetry_reset(void) {
     llama_expert_tel_reset();
 }
 
+int llama_expert_telemetry_n_dense(void) {
+    return llama_expert_tel_n_dense();
+}
+
+const double * llama_expert_telemetry_layer_vals(void) {
+    return llama_expert_tel_layer_vals();
+}
+

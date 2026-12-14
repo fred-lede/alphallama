@@ -1926,7 +1926,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         return nullptr;
     }
 
-    llama_expert_tel_collect();
+    llama_expert_tel_collect(res);
 
     ret = GGML_STATUS_SUCCESS;
 

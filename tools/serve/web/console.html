@@ -448,6 +448,13 @@
     }
     const busy = state.slots.some(s => s.is_processing);
     const pulse = busy ? 0.5 + 0.5 * Math.sin(performance.now() / 420) : 0;
+    // per-layer FFN activation RMS (dense heat) when telemetry provides it
+    const lv = (d.layer_vals && d.layer_vals.length) ? d.layer_vals : null;
+    let vmax = 0;
+    if (lv) for (let i = 0; i < lv.length; i++) if (lv[i] > vmax) vmax = lv[i];
+    const heat = !!(lv && vmax > 0);
+    let hot = -1;
+    if (heat) for (let i = 0; i < lv.length; i++) if (lv[i] > (hot >= 0 ? lv[hot] : -1)) hot = i;
     const cols = Math.max(8, Math.ceil(Math.sqrt(n * 1.9)));
     const rows = Math.ceil(n / cols);
     const r = Math.min(w / cols / 1.92, h / rows / 1.66);
@@ -459,7 +466,17 @@
       const cx = ox + col * dx + (row % 2 ? dx / 2 : 0);
       const cy = oy + row * dy;
       hexPath(g, cx, cy, r * 0.9);
-      if (busy) {
+      if (heat) {
+        const t = Math.sqrt(Math.max(0, (i < lv.length ? lv[i] : 0)) / vmax);
+        if (t > 0.02) {
+          g.shadowColor = "rgba(255,150,50," + (0.2 + 0.6 * t).toFixed(3) + ")";
+          g.shadowBlur = 3 + 12 * t;
+          g.fillStyle = "rgba(" + Math.round(184 + 71 * t) + "," + Math.round(64 + 117 * t) + "," + Math.round(26 + 45 * t) + "," + (0.16 + 0.78 * t).toFixed(3) + ")";
+        } else {
+          g.shadowBlur = 0;
+          g.fillStyle = "rgba(255,255,255,0.045)";
+        }
+      } else if (busy) {
         // uniform soft pulse: all layers active, no per-layer data claimed
         g.shadowColor = "rgba(90,140,255," + (0.10 + 0.18 * pulse).toFixed(3) + ")";
         g.shadowBlur = 2 + 5 * pulse;
@@ -474,15 +491,18 @@
       g.lineWidth = 0.5;
       g.stroke();
     }
-    key.textContent = "dense model · " + n + " layers · no expert routing · " + (busy ? "all layers active" : "idle");
-    if (busy) {
+    key.textContent = heat
+      ? "dense model · " + n + " layers · FFN act RMS · hottest #" + hot + " · idle = no data yet"
+      : "dense model · " + n + " layers · no expert routing · " + (busy ? "all layers active" : "idle");
+    if (heat) $("exp-top").textContent = "#" + hot;
+    if (busy && !heat) {
       // smooth pulse between polls: one rAF loop per dense/busy episode
       if (!state.expLayerAnim) {
         state.expLayerAnim = true;
         requestAnimationFrame(function loop() {
           if (!state.expLayerAnim) return;
           const dd = state.exp;
-          if (!dd || !dd.enabled || (dd.hits && dd.hits.length)) { state.expLayerAnim = false; return; }
+          if (!dd || !dd.enabled || (dd.hits && dd.hits.length) || (dd.layer_vals && dd.layer_vals.length)) { state.expLayerAnim = false; return; }
           drawLayerMap(dd, canvas, key);
           requestAnimationFrame(loop);
         });

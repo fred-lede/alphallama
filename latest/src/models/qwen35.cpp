@@ -238,6 +238,8 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+
+    llama_expert_tel_keepalive(res, ctx0, gf);
 }
 
 std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph::build_qkvz(
@@ -666,4 +668,6 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;
+
+    llama_expert_tel_keepalive(res, ctx0, gf);
 }
