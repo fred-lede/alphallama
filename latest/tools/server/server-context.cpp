@@ -5944,9 +5944,11 @@ nvml_api & nvml() {
         if (!x.handle) {
             x.handle = nvml_dll::open(NVML_LIB2);
         }
+#ifdef NVML_LIB3
         if (!x.handle) {
             x.handle = nvml_dll::open(NVML_LIB3);
         }
+#endif
         if (x.handle) {
             x.init     = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlInit_v2");
             x.shutdown = (int  (*)(void)) nvml_dll::sym(x.handle, "nvmlShutdown");

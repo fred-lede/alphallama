@@ -154,3 +154,5 @@ latest/build/
 
 # Patch backups
 *.patch.bak
+scripts/deploy-latest.cmd
+scripts/*.local.cmd
