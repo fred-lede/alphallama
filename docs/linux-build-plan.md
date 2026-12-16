@@ -1,7 +1,8 @@
 # AlphaLlama Linux Build Plan
 
 Target: Ubuntu 24.04, 2× Tesla P40 (Pascal sm_61, 24GB each).
-For the Linux-side agent. Windows build flow lives in `scripts/deploy-latest.cmd`.
+For the Linux-side agent. Cross-platform flow: docs/build-deploy.md;
+deploy script: scripts/deploy-latest.sh.
 
 ## Environment
 
@@ -59,5 +60,4 @@ LLAMA_EXPERT_TELEMETRY=1 ./latest/build/bin/llama-server \
 - Windows requires `BUILD_SHARED_LIBS=OFF` (static); Linux the opposite (ON + RPATH).
 - Missing `LLAMA_BUILD_TESTS/EXAMPLES` + `GGML_BUILD_TESTS/EXAMPLES` OFF flags makes
   configure fail because the vendored `latest/` tree lacks tests/examples dirs.
-- `scripts/deploy-latest.cmd` is Windows-only; write an equivalent Linux script
-  (stop / copy / start / verify) if needed.
+- Linux deploy: `scripts/deploy-latest.sh [build]` (stop / start / verify).
