@@ -1,11 +1,14 @@
 @echo off
 rem ============================================================
 rem  deploy-latest.bat — build(optional) + deploy + start + verify
-rem  usage:  deploy-latest.bat          (deploy existing exe)
-rem          deploy-latest.bat build    (rebuild first)
+rem  usage:  deploy-latest.cmd          (deploy existing exe)
+rem          deploy-latest.cmd build    (rebuild first)
+rem  NOTE: build tree must be configured with -DBUILD_SHARED_LIBS=OFF
+rem        (static libs); a shared build links llama-server-impl.dll which
+rem        is absent from the release dir -> 0xC0000135 at startup.
 rem ============================================================
 setlocal
-set BUILD_DIR=C:\Users\fred\AppData\Local\Temp\opencode\build-latest-verify
+set BUILD_DIR=D:\Ai\my_opencode\alphallama\latest\build
 set EXE=%BUILD_DIR%\bin\Release\llama-server.exe
 set DST=D:\Ai\alphallama-v2\alphallama-latest.exe
 set KEY=sk-strata-77c95bb73478cd15bec46ea27f67f32ca3093e2b037f071de5e93bae494758db
