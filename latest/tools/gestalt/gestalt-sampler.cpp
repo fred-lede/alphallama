@@ -12,6 +12,12 @@
 #include <random>
 #include <stdexcept>
 
+// MSVC does not define M_PI from <cmath> unless _USE_MATH_DEFINES is set
+// before the include; provide a portable fallback for all platforms.
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 // token ids (model card / shared spec)
 static const llama_token BOS = 126080, EOS = 126081, MASK = 126336;
 static const llama_token SYS_S = 126332, SYS_E = 126333, USER_S = 126334, USER_E = 126335;

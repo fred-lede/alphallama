@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -38,12 +39,18 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 using json = nlohmann::ordered_json;
 
@@ -74,6 +81,7 @@ static std::string base64_encode(const std::string & in) {
 //   request "IBQ1" + int32 h + int32 w + h*w int32 codes; reply "PNG1"/"ERR1" + int32 n + n bytes
 // It prints "READY ..." on stderr once loaded; its stderr is then forwarded to ours.
 
+#ifndef _WIN32
 struct decoder_child {
     pid_t pid    = -1;
     int   fd_in  = -1;  // its stdin
@@ -189,6 +197,159 @@ struct decoder_child {
         if (fd_err >= 0) { close(fd_err); fd_err = -1; }
     }
 };
+#else
+static std::wstring utf8_to_wide(const std::string & s) {
+    if (s.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int) s.size(), nullptr, 0);
+    std::wstring w((size_t) n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int) s.size(), w.data(), n);
+    return w;
+}
+
+struct decoder_child {
+    HANDLE proc     = INVALID_HANDLE_VALUE;
+    DWORD  pid      = 0;
+    HANDLE h_in     = INVALID_HANDLE_VALUE;  // our write end -> its stdin
+    HANDLE h_out    = INVALID_HANDLE_VALUE;  // its stdout -> our read end
+    HANDLE h_err    = INVALID_HANDLE_VALUE;  // its stderr -> our read end
+    HANDLE h_ready  = nullptr;               // signalled when the READY line arrives (or at EOF)
+    std::atomic<bool> ready_seen{ false };
+    std::thread err_pump;
+
+    bool start(const std::string & cmd, int ready_timeout_s, std::string & err) {
+        h_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!h_ready) { err = "CreateEvent: " + std::to_string(GetLastError()); return false; }
+        HANDLE h_in_rd = INVALID_HANDLE_VALUE, h_in_wr = INVALID_HANDLE_VALUE;
+        HANDLE h_out_rd = INVALID_HANDLE_VALUE, h_out_wr = INVALID_HANDLE_VALUE;
+        HANDLE h_err_rd = INVALID_HANDLE_VALUE, h_err_wr = INVALID_HANDLE_VALUE;
+        if (!CreatePipe(&h_in_rd, &h_in_wr, nullptr, 0) ||
+            !CreatePipe(&h_out_rd, &h_out_wr, nullptr, 0) ||
+            !CreatePipe(&h_err_rd, &h_err_wr, nullptr, 0)) {
+            err = "pipe: " + std::to_string(GetLastError());
+            if (h_in_rd != INVALID_HANDLE_VALUE) CloseHandle(h_in_rd);
+            if (h_in_wr != INVALID_HANDLE_VALUE) CloseHandle(h_in_wr);
+            if (h_out_rd != INVALID_HANDLE_VALUE) CloseHandle(h_out_rd);
+            if (h_out_wr != INVALID_HANDLE_VALUE) CloseHandle(h_out_wr);
+            if (h_err_rd != INVALID_HANDLE_VALUE) CloseHandle(h_err_rd);
+            if (h_err_wr != INVALID_HANDLE_VALUE) CloseHandle(h_err_wr);
+            CloseHandle(h_ready); h_ready = nullptr;
+            return false;
+        }
+        // only the child-side ends are inheritable; the parent keeps its own ends (non-inheritable again after the spawn)
+        SetHandleInformation(h_in_rd,  HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        SetHandleInformation(h_out_wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        SetHandleInformation(h_err_wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+
+        std::wstring cmdline = L"cmd.exe /c " + utf8_to_wide(cmd);
+        STARTUPINFOW si = { sizeof(si) };
+        si.dwFlags   = STARTF_USESTDHANDLES;
+        si.hStdInput = h_in_rd;
+        si.hStdOutput = h_out_wr;
+        si.hStdError = h_err_wr;
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            err = "CreateProcess: " + std::to_string(GetLastError());
+            CloseHandle(h_in_rd); CloseHandle(h_in_wr);
+            CloseHandle(h_out_rd); CloseHandle(h_out_wr);
+            CloseHandle(h_err_rd); CloseHandle(h_err_wr);
+            CloseHandle(h_ready); h_ready = nullptr;
+            return false;
+        }
+        pid   = pi.dwProcessId;
+        proc  = pi.hProcess;
+        h_in  = h_in_wr;
+        h_out = h_out_rd;
+        h_err = h_err_rd;
+        CloseHandle(pi.hThread);
+        CloseHandle(h_in_rd); CloseHandle(h_out_wr); CloseHandle(h_err_wr); // the child holds the only copies
+        SetHandleInformation(h_in,  HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(h_out, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(h_err, HANDLE_FLAG_INHERIT, 0);
+
+        // forward its stderr: "[ibq] <line>" until READY, then the raw stream (the POSIX err_pump equivalent)
+        err_pump = std::thread([this]() {
+            std::string line;
+            char c;
+            DWORD got = 0;
+            while (ReadFile(h_err, &c, 1, &got, nullptr) && got == 1) {
+                if (c != '\n') { line += c; continue; }
+                if (!ready_seen && line.rfind("READY", 0) == 0) {
+                    fprintf(stderr, "[ibq] %s\n", line.c_str());
+                    ready_seen = true;
+                    SetEvent(h_ready);
+                } else if (!ready_seen) {
+                    fprintf(stderr, "[ibq] %s\n", line.c_str());
+                } else {
+                    fwrite(line.c_str(), 1, line.size(), stderr);
+                    fputc('\n', stderr);
+                }
+                line.clear();
+            }
+            SetEvent(h_ready); // EOF: release the READY waiter
+        });
+
+        const DWORD w = WaitForSingleObject(h_ready, (DWORD) ready_timeout_s * 1000u);
+        if (w == WAIT_TIMEOUT) { err = "decoder child: no READY within " + std::to_string(ready_timeout_s) + " s"; return false; }
+        if (!ready_seen)       { err = "decoder child exited before READY"; return false; }
+        return true;
+    }
+
+    static bool write_all(HANDLE h, const void * p, size_t n) {
+        const char * c = (const char *) p;
+        while (n) {
+            DWORD wrote = 0;
+            if (!WriteFile(h, c, (DWORD) n, &wrote, nullptr) || wrote == 0) return false;
+            c += wrote; n -= (size_t) wrote;
+        }
+        return true;
+    }
+
+    static bool read_all(HANDLE h, void * p, size_t n) {
+        char * c = (char *) p;
+        while (n) {
+            DWORD got = 0;
+            if (!ReadFile(h, c, (DWORD) n, &got, nullptr) || got == 0) return false;
+            c += got; n -= (size_t) got;
+        }
+        return true;
+    }
+
+    bool decode(const std::vector<int32_t> & codes, int h, int w, std::string & png, std::string & err) {
+        if (proc == INVALID_HANDLE_VALUE) { err = "decoder child not running"; return false; }
+        std::string req = "IBQ1";
+        const int32_t hw[2] = { h, w };
+        req.append((const char *) hw, 8);
+        req.append((const char *) codes.data(), codes.size() * 4);
+        if (!write_all(h_in, req.data(), req.size())) { err = "decoder child: write failed (exited?)"; return false; }
+        char hdr[8];
+        if (!read_all(h_out, hdr, 8)) { err = "decoder child: no reply (exited?)"; return false; }
+        int32_t n;
+        memcpy(&n, hdr + 4, 4);
+        if (n < 0 || n > (256 << 20)) { err = "decoder child: bad reply length"; return false; }
+        std::string body((size_t) n, '\0');
+        if (!read_all(h_out, body.data(), (size_t) n)) { err = "decoder child: short reply"; return false; }
+        if (memcmp(hdr, "PNG1", 4) == 0) { png = std::move(body); return true; }
+        if (memcmp(hdr, "ERR1", 4) == 0) { err = "decoder: " + body; return false; }
+        err = "decoder child: bad reply magic";
+        return false;
+    }
+
+    void stop() {
+        if (proc == INVALID_HANDLE_VALUE) return;
+        if (h_in != INVALID_HANDLE_VALUE) { CloseHandle(h_in); h_in = INVALID_HANDLE_VALUE; } // EOF on its stdin: it exits by itself
+        if (WaitForSingleObject(proc, 5000) != WAIT_OBJECT_0) {                               // up to 5 s
+            TerminateProcess(proc, 1);
+            WaitForSingleObject(proc, 3000);
+        }
+        fprintf(stderr, "gestalt-server: decoder child %lu reaped\n", (unsigned long) pid);
+        CloseHandle(proc); proc = INVALID_HANDLE_VALUE; pid = 0;
+        if (err_pump.joinable()) err_pump.join();             // ends at EOF of its stderr
+        if (h_out != INVALID_HANDLE_VALUE) { CloseHandle(h_out); h_out = INVALID_HANDLE_VALUE; }
+        if (h_err != INVALID_HANDLE_VALUE) { CloseHandle(h_err); h_err = INVALID_HANDLE_VALUE; }
+        if (h_ready) { CloseHandle(h_ready); h_ready = nullptr; }
+    }
+};
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -370,6 +531,21 @@ static void usage(const char * a0) {
                     "          [--queue-timeout SEC (600)] [--max-prompt-tokens N (512)] [--ibq-ready-timeout SEC (600)]\n", a0);
 }
 
+#ifdef _WIN32
+// console control events replace the POSIX sigwait thread
+static std::atomic<bool> * g_stop_flag = nullptr;
+static httplib::Server    * g_http_server = nullptr;
+static BOOL WINAPI console_ctrl_handler(DWORD type) {
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT ||
+        type == CTRL_LOGOFF_EVENT  || type == CTRL_SHUTDOWN_EVENT) {
+        if (g_stop_flag)   *g_stop_flag = true;
+        if (g_http_server) g_http_server->stop();
+        return TRUE;
+    }
+    return FALSE;
+}
+#endif
+
 int main(int argc, char ** argv) {
     std::string model_path, host = "127.0.0.1", ibq_cmd, ibq_gguf;
     int port = 8080, ngl = 0, threads = 4, ibq_ready_timeout = 600;
@@ -393,6 +569,7 @@ int main(int argc, char ** argv) {
     }
     if (model_path.empty()) { usage(argv[0]); return 1; }
 
+#ifndef _WIN32
     // signals are handled by one thread with sigwait; every other thread (httplib's included) has them blocked
     sigset_t sigs;
     sigemptyset(&sigs);
@@ -400,11 +577,12 @@ int main(int argc, char ** argv) {
     sigaddset(&sigs, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &sigs, nullptr);
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     httplib::Server svr;
     svr.set_socket_options([](socket_t sock) {
         int one = 1;
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); // exclusive bind: no SO_REUSEPORT
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *) &one, sizeof(one)); // exclusive bind: no SO_REUSEPORT
     });
     svr.set_read_timeout(600);
     svr.set_write_timeout(600);
@@ -428,6 +606,11 @@ int main(int argc, char ** argv) {
     std::atomic<bool> stop_requested{ false };
     std::thread listener([&]() { svr.listen_after_bind(); });
     svr.wait_until_ready(); // so that stop() always reaches a running listener
+#ifdef _WIN32
+    g_stop_flag   = &stop_requested;
+    g_http_server = &svr;
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+#else
     std::thread sig_thread([&]() {
         int sig = 0;
         sigwait(&sigs, &sig);
@@ -435,6 +618,7 @@ int main(int argc, char ** argv) {
         stop_requested = true;
         svr.stop();
     });
+#endif
 
     int ret = 0;
     {
@@ -492,11 +676,13 @@ int main(int argc, char ** argv) {
     }
 
     listener.join();
+#ifndef _WIN32
     if (!stop_requested) {
         // the listener ended on its own (error) or after a failed start: release the signal thread
         pthread_kill(sig_thread.native_handle(), SIGTERM);
     }
     sig_thread.join();
+#endif
 
     st.ready = false;
     st.ibq.stop();

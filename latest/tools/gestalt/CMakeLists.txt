@@ -24,4 +24,7 @@ add_executable(${TARGET} gestalt-server.cpp gestalt-sampler.cpp gestalt-sampler.
 install(TARGETS ${TARGET} RUNTIME)
 target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/vendor)
 target_link_libraries(${TARGET} PRIVATE llama gestalt-ibq cpp-httplib nlohmann ${CMAKE_THREAD_LIBS_INIT})
+if (WIN32)
+    target_link_libraries(${TARGET} PRIVATE ws2_32) # cpp-httplib uses the Winsock API
+endif()
 target_compile_features(${TARGET} PRIVATE cxx_std_17)
