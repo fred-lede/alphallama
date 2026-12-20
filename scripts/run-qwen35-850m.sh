@@ -18,6 +18,9 @@ NGL="${NGL:-99}"
 ALIAS="${ALIAS:-qwen35-2b}"
 MMPROJ="${MMPROJ:-/home/fred/ai/gguf_models/Qwen3.5/mmproj-F16.gguf}"
 API_KEY="${API_KEY:-}"
+# runtime console stack (same as the 3050 .cmd scripts): telemetry endpoints + metrics + static console UI
+export LLAMA_EXPERT_TELEMETRY="${LLAMA_EXPERT_TELEMETRY:-1}"
+CONSOLE="${CONSOLE:-$REPO/tools/serve/web}"
 
 [[ -x "$BIN" ]]        || { echo "missing binary $BIN — build it first" >&2; exit 1; }
 [[ -f "$MODEL" ]]      || { echo "missing model $MODEL — set MODEL=..." >&2; exit 1; }
@@ -36,6 +39,7 @@ EXTRA+=(--image-min-tokens 1024)
 if [[ -f "$MMPROJ" ]]; then EXTRA+=(--mmproj "$MMPROJ"); fi
 AUTH=()
 [[ -n "$API_KEY" ]] && AUTH=(--api-key "$API_KEY")
+if [[ -d "$CONSOLE" ]]; then EXTRA+=(--metrics --path "$CONSOLE"); else echo "[warn] console dir missing ($CONSOLE) — built-in UI only, no monitoring" >&2; fi
 
 echo "[run] $BIN  $HOST:$PORT  ctx=$CTX  model=$MODEL"
 exec "$BIN" \

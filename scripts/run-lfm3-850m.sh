@@ -17,6 +17,9 @@ PORT="${PORT:-47832}"          # NOT 3310 (Atomic Chat), NOT 47833 (P40 conventi
 CTX="${CTX:-262144}"           # model native ctx = 262144 (lfm3.context_length); KV is light (hybrid arch, 11/24 layers have KV)
 NGL="${NGL:-99}"               # offload everything that fits
 API_KEY="${API_KEY:-}"
+# runtime console stack (same as the 3050 .cmd scripts): telemetry endpoints + metrics + static console UI
+export LLAMA_EXPERT_TELEMETRY="${LLAMA_EXPERT_TELEMETRY:-1}"
+CONSOLE="${CONSOLE:-$REPO/tools/serve/web}"
 
 [[ -x "$BIN" ]]        || { echo "missing binary $BIN — build it first (see docs comment at bottom)" >&2; exit 1; }
 [[ -f "$MODEL" ]]      || { echo "missing model $MODEL — set MODEL=..." >&2; exit 1; }
@@ -30,6 +33,7 @@ EXTRA=()
 [[ -n "$ALIAS" ]] && EXTRA=(--alias "$ALIAS")
 AUTH=()
 [[ -n "$API_KEY" ]] && AUTH=(--api-key "$API_KEY")
+if [[ -d "$CONSOLE" ]]; then EXTRA+=(--metrics --path "$CONSOLE"); else echo "[warn] console dir missing ($CONSOLE) — built-in UI only, no monitoring" >&2; fi
 
 # NOTE: no -fa on — Flash Attention is unsupported on sm_50 and gets
 # auto-disabled ("Flash Attention over K/V rows not supported").
